@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "ker_aa_map_toggle",
+  "version": "0.1.1",
+  "tree": "ker_aa_map_toggle@0.1.1",
+  "modules": [
+    "src/app.js",
+    "src/control.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/logging/logging"
+  ]
+}

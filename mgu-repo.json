@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "ker-aa-map",
+      "kind": "tool",
+      "title": "KER AA Map",
+      "version": "0.1.0",
+      "path": "native/ker-aa-map",
+      "mguHmi": [
+        "ID7"
+      ],
+      "uninstallable": true,
+      "requires": {
+        "mgu-deploy": "0.6.3",
+        "cluster-render": "0.2.0"
+      }
+    },
+    {
+      "id": "ker_aa_map_toggle",
+      "kind": "app",
+      "title": "KER AA Map Toggle",
+      "version": "0.1.1",
+      "path": "app/ker_aa_map_toggle",
+      "build": "unit",
+      "mguHmi": [
+        "ID7"
+      ],
+      "uninstallable": true,
+      "requires": {
+        "ker-aa-map": "0.1.0"
+      }
+    }
+  ]
+}
