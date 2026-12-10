@@ -1,8 +1,0 @@
-{
-  "target": "map",
-  "rect": null,
-  "crop": { "x": 127, "y": 17, "w": 1145, "h": 686 },
-  "fit": "fill",
-  "scale": "area",
-  "adjust": { "zoom": 1.0, "panX": 0, "panY": 0 }
-}

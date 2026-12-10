@@ -1,0 +1,128 @@
+# ker_aa_map
+
+BMW MGU (iDrive 7 / ID7) 환경에서 센터 디스플레이의 **Android Auto 지도(네이버 지도 등) 화면을 캡처해 디지털 계기판(Instrument Cluster)에 실시간 미러링**하는 도구 및 iDrive 제어 앱입니다.
+
+> **참고:** 본 프로젝트는 [Brusk-eng/carplay-map-cluster](https://github.com/Brusk-eng/carplay-map-cluster) 및 관련 OAP(Online Apps) 구조를 기반으로 Android Auto 환경과 실시간 계기판 영역 조절 기능에 맞게 확장되었습니다.
+
+## 주요 기능
+
+* **실시간 계기판 지도 미러링 (`native/ker-aa-map`):**
+  * Wayland 화면 캡처(`winston-grabber`) 및 YUV 4:2:0 비디오 인코딩을 거쳐 `cluster-render` 소켓으로 전송합니다.
+  * Android Auto 스트리밍 상태(`AndroidAutoProjectedManager`) 및 대시보드 레이아웃 감지 기능을 통해 지도가 표시될 때만 계기판에 렌더링합니다.
+* **유연한 출력 영역 및 크롭 설정 (`region-loader.js`):**
+  * 기본 순정 지도 칸(`1088×480`)뿐만 아니라 커스텀 계기판 테마를 위한 임의 출력 영역(`X, Y, W, H`)을 지원합니다.
+  * 가로 폭(4의 배수) 및 세로 높이(짝수) 자동 정렬과 `zoom` / `panX` / `panY` 미세 보정을 지원합니다.
+* **센터 디스플레이 실시간 설정 앱 (`app/ker_aa_map_toggle`):**
+  * iDrive 컨트롤러 또는 터치스크린으로 계기판을 보면서 미러링 ON/OFF, 출력 위치(`X, Y`), 크기(`W, H`), 지도 확대/축소(`Zoom`) 및 이동(`Pan X/Y`), 프리셋 전환을 실시간으로 조절할 수 있습니다.
+  * 설정 저장 시 `/var/opt/ker-aa-map/user-region.json`에 영구 기록됩니다.
+
+## 저장소 구조
+
+```
+ker_aa_map/
+├── mgu-repo.json                  # MGU Store 저장소 카탈로그 (schema 1)
+├── NOTICE.md                      # 컴포넌트별 라이선스 및 출처 고지
+├── LICENSE                        # 오픈소스 라이선스 전문
+├── README.md                      # 프로젝트 안내 문서
+├── native/
+│   └── ker-aa-map/                # 계기판 렌더링 백그라운드 서비스 (tool, v0.2.0)
+│       ├── component.json
+│       ├── ker-aa-map-cluster.js  # 캡처·인코딩·IPC 소켓 서버
+│       ├── region-loader.js       # 계층형 영역/보정 설정 로더
+│       ├── check-conflict.js      # 타 계기판 지도 앱 충돌 검사
+│       └── ker-aa-map.service     # systemd 유닛 파일
+└── app/
+    └── ker_aa_map_toggle/         # iDrive 센터 디스플레이 설정 앱 (app, v0.2.0)
+        ├── mgu-app.json
+        ├── release.json
+        ├── ker_aa_map_toggle@0.2.0.src.tgz
+        ├── src/
+        │   ├── app.js             # OAP RHMI 애플리케이션 수명 주기 및 바인딩
+        │   └── control.js         # /dev/shm/ker-aa-map/ctl.sock 제어 클라이언트
+        └── ker_aa_map_toggle@0.2.0/
+            └── rhmiData/          # ID7 RHMI 레이아웃 및 리소스
+```
+
+## 요구 사항
+
+* **차량 헤드유닛:** BMW MGU (`ID7`)
+* **선행 패키지 (MGU Store):**
+  * `mgu-deploy` (`>= 0.6.3`)
+  * `cluster-render` (`>= 0.2.0`)
+* **주의:** 계기판 지도 슬롯을 함께 점유하는 다른 미러링 도구(`waze-on-cluster` 등)가 설치되어 있는 경우 충돌 방지를 위해 실행이 차단됩니다.
+
+## 설치 방법 (MGU Store)
+
+1. 헤드유닛의 **MGU Store** 앱을 실행합니다.
+2. 저장소 목록에 본 GitHub 저장소(`https://github.com/ker7123/ker_aa_map`)를 등록하고 새로고침합니다.
+3. 아래 두 항목을 순서대로 설치합니다.
+   * **KER AA Map** (`native/ker-aa-map`, `tool`)
+   * **KER AA Map Toggle** (`app/ker_aa_map_toggle`, `app`)
+
+## 영역 설정 우선순위 (`region-loader.js`)
+
+본체 서비스는 시작 시 아래 우선순위에 따라 출력 영역(`target`, `rect`)과 지도 보정값(`adjust`)을 불러옵니다.
+
+1. **CLI 실행 인자** (`--target`, `--rect`, `--crop` 등)
+2. **사용자 저장 설정:** `/var/opt/ker-aa-map/user-region.json` *(센터 디스플레이 앱에서 `[설정 저장]` 시 생성)*
+3. **테마 / 외부 설정 파일:**
+   * `/dev/shm/ker-aa-map/region.json`
+   * `/var/opt/ker-aa-map/region.json`
+   * 패키지 경로 `region.json`
+4. **내장 기본값:** 순정 지도 칸 (`target: "map"`, `1088×480`) + 네이버 지도 크롭 (`127, 17, 1145, 686`)
+
+### `region.json` / `user-region.json` 예시
+
+커스텀 계기판 테마를 사용하는 경우, 센터 디스플레이 앱에서 위치를 맞춘 뒤 저장하거나 아래와 같이 직접 설정할 수 있습니다.
+
+```json
+{
+  "target": "panel",
+  "rect": {
+    "x": 480,
+    "y": 150,
+    "w": 960,
+    "h": 420
+  },
+  "crop": {
+    "x": 127,
+    "y": 17,
+    "w": 1145,
+    "h": 686
+  },
+  "cropNav": {
+    "x": 127,
+    "y": 17,
+    "w": 1145,
+    "h": 686
+  },
+  "fit": "fill",
+  "scale": "area",
+  "adjust": {
+    "zoom": 1.0,
+    "panX": 0,
+    "panY": 0
+  }
+}
+```
+
+## 센터 디스플레이 설정 앱 사용법
+
+차량 iDrive 메뉴의 **Apps → KER AA Map Toggle**을 실행하면 계기판을 보면서 실시간으로 화면을 맞출 수 있습니다.
+
+* **상태 표시줄 (상단 5줄):** 현재 미러링 동작 상태(`ON` / `OFF` / `holding` / `standby`), 설정 출처(`순정기본` / `테마` / `사용자`), 현재 좌표(`X, Y, W, H`), 배율 및 이동(`Zoom, PanX, PanY`)이 표시됩니다.
+* **고정 버튼:**
+  * `미러링 끄기 / 켜기`: 계기판 미러링 즉시 제어
+  * `모드: 영역 조절 / 확대·프리셋`: 하단 8개 조작 버튼의 기능 전환
+  * `단위: 미세 / 크게`: 조절 스텝 전환 (미세: `X/Y/H ±2px`, `W ±4px`, `Zoom ±0.05x` / 크게: `±20px`, `Zoom ±0.20x`)
+  * `설정 저장`: 현재 조정된 값을 `/var/opt/ker-aa-map/user-region.json`에 영구 저장
+* **가변 버튼 (모드별 전환):**
+  * **영역 조절 모드:** `X -/+`, `Y -/+`, `W -/+`, `H -/+`
+  * **확대·프리셋 모드:** `Zoom -/+`, `PanX -/+`, `PanY -/+`, `프리셋 전환` (순정 `1088×480` / 와이드 `960×420` / 컴팩트 `640×320`), `기본값 초기화` (3초 내 2회 클릭 시 초기화)
+
+## 라이선스
+
+본 저장소는 컴포넌트별로 다른 오픈소스 라이선스가 적용됩니다. 자세한 내용은 [NOTICE.md](NOTICE.md) 및 [LICENSE](LICENSE)를 참고하세요.
+
+* `native/ker-aa-map`: **MPL-2.0** (Mozilla Public License 2.0)
+* `app/ker_aa_map_toggle`: **GPL-3.0-or-later** (GNU General Public License v3.0 or later)

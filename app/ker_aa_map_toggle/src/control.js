@@ -9,8 +9,9 @@ const RECONNECT_MS = 2000;
 const RESET_CONFIRM_MS = 3000;
 
 const PRESETS = [
-    { name: '커스텀(504x304)', rect: { x: 551, y: 214, w: 504, h: 304 } },
-    { name: '순정(1088x480)', rect: { x: 0, y: 0, w: 1088, h: 480 } }
+    { name: '순정(1088x480)', rect: { x: 0, y: 0, w: 1088, h: 480 } },
+    { name: '와이드(960x420)', rect: { x: 480, y: 150, w: 960, h: 420 } },
+    { name: '컴팩트(640x320)', rect: { x: 640, y: 200, w: 640, h: 320 } }
 ];
 
 function clamp(v, lo, hi) {
@@ -44,13 +45,13 @@ class AaMapControl extends EventEmitter {
         this._state = 'unknown';
         this._enabled = true;
         this._source = '-';
-        this._rect = { x: 551, y: 214, w: 504, h: 304 };
+        this._rect = { x: 0, y: 0, w: 1088, h: 480 };
         this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
         this._dirty = false;
 
         this._tab = 'rect';     // 'rect' | 'adjust'
         this._coarse = false;   // false=미세, true=크게
-        this._presetIdx = 0;
+        this._presetIdx = 1;    // 다음 프리셋: 와이드(960x420)
         this._resetArmAt = 0;
         this._note = '대기 중';
     }
@@ -164,7 +165,6 @@ class AaMapControl extends EventEmitter {
         const now = Date.now();
         if (idx !== 11) this._resetArmAt = 0;
 
-        // 0~3: 고정 버튼
         if (idx === 0) {
             const cmd = this._enabled ? 'disable' : 'enable';
             this._note = this._enabled ? '미러링 끄기 요청' : '미러링 켜기 요청';
@@ -192,7 +192,6 @@ class AaMapControl extends EventEmitter {
             return;
         }
 
-        // 4~11: 탭별 가변 버튼
         if (this._tab === 'rect') {
             const xyStep = this._coarse ? 20 : 2;
             const wStep = this._coarse ? 20 : 4;
@@ -213,7 +212,6 @@ class AaMapControl extends EventEmitter {
             return;
         }
 
-        // 탭 2: 확대 · 이동 · 프리셋 · 초기화
         const zStep = this._coarse ? 0.20 : 0.05;
         const pStep = this._coarse ? 30 : 5;
         const adj = Object.assign({}, this._adjust);
