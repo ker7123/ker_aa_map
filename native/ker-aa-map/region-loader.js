@@ -13,6 +13,19 @@ function alignRect(r) {
     return { x: Math.floor(+r.x || 0), y: Math.floor(+r.y || 0), w: w, h: h };
 }
 
+function align4(n) {
+    return (Math.max(4, Math.floor(+n || 0)) >> 2) << 2;
+}
+
+function calcTransferSize(crop, dst) {
+    const cw = crop && crop.w > 0 ? crop.w : dst.w;
+    const ch = crop && crop.h > 0 ? crop.h : dst.h;
+    return {
+        w: align4(Math.min(cw, dst.w)),
+        h: align4(Math.min(ch, dst.h))
+    };
+}
+
 function readJsonSafe(p) {
     if (!p) return null;
     try {
@@ -78,7 +91,7 @@ function resolveRegion(a, argv) {
         crop: Object.assign({}, DEFAULT_CROP),
         cropNav: Object.assign({}, DEFAULT_CROP),
         fit: 'fill',
-        scale: 'area',
+        scale: 'bilinear',
         adjust: Object.assign({}, DEFAULT_ADJUST)
     };
     const themePaths = [
@@ -120,4 +133,4 @@ function applyAdjust(crop, adjust) {
     return { x: nx, y: ny, w: nw, h: nh };
 }
 
-module.exports = { resolveRegion, applyAdjust, alignRect, saveUserRegion, USER_REGION_PATH };
+module.exports = { resolveRegion, applyAdjust, alignRect, calcTransferSize, saveUserRegion, USER_REGION_PATH };
