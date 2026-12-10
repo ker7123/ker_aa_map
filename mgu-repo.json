@@ -5,7 +5,7 @@
       "id": "ker-aa-map",
       "kind": "tool",
       "title": "KER AA Map",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "path": "native/ker-aa-map",
       "mguHmi": [
         "ID7"
@@ -20,7 +20,7 @@
       "id": "ker_aa_map_toggle",
       "kind": "app",
       "title": "KER AA Map Toggle",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "path": "app/ker_aa_map_toggle",
       "build": "unit",
       "mguHmi": [
@@ -28,7 +28,7 @@
       ],
       "uninstallable": true,
       "requires": {
-        "ker-aa-map": "0.1.0"
+        "ker-aa-map": "0.2.0"
       }
     }
   ]

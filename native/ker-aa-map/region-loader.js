@@ -4,6 +4,7 @@ const path = require('path');
 
 const DEFAULT_CROP = { x: 127, y: 17, w: 1145, h: 686 };
 const DEFAULT_ADJUST = { zoom: 1.0, panX: 0, panY: 0 };
+const USER_REGION_PATH = '/var/opt/ker-aa-map/user-region.json';
 
 function alignRect(r) {
     if (!r || typeof r !== 'object') return null;
@@ -23,6 +24,29 @@ function readJsonSafe(p) {
     }
 }
 
+function saveUserRegion(cfg) {
+    try {
+        const dir = path.dirname(USER_REGION_PATH);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        const data = {
+            rect: cfg.rect ? alignRect(cfg.rect) : null,
+            adjust: cfg.adjust ? {
+                zoom: Math.max(0.5, Math.min(4.0, +(+cfg.adjust.zoom).toFixed(2) || 1.0)),
+                panX: Math.round(+cfg.adjust.panX || 0),
+                panY: Math.round(+cfg.adjust.panY || 0)
+            } : Object.assign({}, DEFAULT_ADJUST)
+        };
+        const tmpPath = USER_REGION_PATH + '.tmp';
+        fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+        fs.renameSync(tmpPath, USER_REGION_PATH);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 function applyLayer(dst, cfg) {
     if (!cfg || typeof cfg !== 'object') return;
     if (cfg.target === 'map' || cfg.target === 'panel' || cfg.target === 'hud') dst.target = cfg.target;
@@ -39,7 +63,7 @@ function applyLayer(dst, cfg) {
     if (cfg.scale) dst.scale = String(cfg.scale);
     if (cfg.adjust && typeof cfg.adjust === 'object') {
         dst.adjust = {
-            zoom: Math.max(1.0, Math.min(4.0, +cfg.adjust.zoom || 1.0)),
+            zoom: Math.max(0.5, Math.min(4.0, +cfg.adjust.zoom || 1.0)),
             panX: +cfg.adjust.panX || 0,
             panY: +cfg.adjust.panY || 0
         };
@@ -68,7 +92,7 @@ function resolveRegion(a, argv) {
         const cfg = readJsonSafe(themePaths[i]);
         if (cfg) { applyLayer(base, cfg); themeUsed = themePaths[i]; break; }
     }
-    const userPath = a.userRegionPath || '/var/opt/ker-aa-map/user-region.json';
+    const userPath = a.userRegionPath || USER_REGION_PATH;
     const userCfg = readJsonSafe(userPath);
     if (userCfg) applyLayer(base, userCfg);
 
@@ -86,7 +110,7 @@ function resolveRegion(a, argv) {
 
 function applyAdjust(crop, adjust) {
     if (!adjust) return crop;
-    const z = Math.max(1.0, Math.min(4.0, +adjust.zoom || 1.0));
+    const z = Math.max(0.5, Math.min(4.0, +adjust.zoom || 1.0));
     const px = +adjust.panX || 0, py = +adjust.panY || 0;
     if (z === 1.0 && px === 0 && py === 0) return crop;
     const nw = Math.max(16, Math.round(crop.w / z));
@@ -96,4 +120,4 @@ function applyAdjust(crop, adjust) {
     return { x: nx, y: ny, w: nw, h: nh };
 }
 
-module.exports = { resolveRegion, applyAdjust, alignRect };
+module.exports = { resolveRegion, applyAdjust, alignRect, saveUserRegion, USER_REGION_PATH };

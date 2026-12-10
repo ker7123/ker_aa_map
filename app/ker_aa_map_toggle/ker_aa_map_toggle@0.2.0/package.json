@@ -1,7 +1,7 @@
 {
   "name": "ker_aa_map_toggle",
-  "version": "0.1.1",
-  "description": "Toggle ON/OFF for mirroring the CarPlay centre screen onto the instrument cluster, driven from the iDrive HMI",
+  "version": "0.2.0",
+  "description": "Control Android Auto/CarPlay map mirroring, cluster region, zoom and pan from the iDrive HMI",
   "private": false,
   "main": "javascript/runner.js",
   "oapAppSettings": {

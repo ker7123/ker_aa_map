@@ -1,258 +1,333 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Isaak
-/**
- * control - the toggle app's client of the external producer's control socket.
- *
- * One Unix stream socket (CTL_PATH), newline-delimited JSON, one object per
- * line, reconnecting every second while the page is visible. The producer
- * (/var/opt/ker-aa-map/current/ker-aa-map-cluster.js) keeps running when the app
- * closes it.
- *
- *   app      -> producer   {"cmd":"status"} | {"cmd":"enable"} | {"cmd":"disable"}
- *   producer -> app        {"ev":"status","state":"on"|"off"|"standby",
- *                           "enabled":true|false,"carplay":true|false}
- *                          (sent on connect, after each command, and when
- *                           CarPlay enters/leaves the foreground)
- *
- *   state "on"      = mirroring the centre screen onto the cluster
- *   state "standby" = enabled by the user, but CarPlay is not in front
- *   state "off"     = turned off by the user
- *   no connection   = producer offline
- *
- * LineSocket is the generic connection helper, taken unchanged from
- * robertn_waze_cluster/src/waze_cluster_control.js. MapToggleControl drives
- * one of them and renders statusText(), toggleLabel() and the toggle command.
- */
 'use strict';
 
 const EventEmitter = require('events');
 const net = require('net');
 
-const CTL_PATH = '/dev/shm/ker-aa-map/ctl.sock';
-const RETRY_MS = 1000;
+const DEFAULT_SOCK = '/dev/shm/ker-aa-map/ctl.sock';
+const RECONNECT_MS = 2000;
+const RESET_CONFIRM_MS = 3000;
 
-/* One newline-delimited-JSON stream socket, reconnecting while open.
- * link: 'down' | 'up' | 'absent' (ENOENT) | 'refused' (ECONNREFUSED) | 'failed'.
- * Emits 'connect' and 'close'; each parsed object goes to onMessage(msg). */
-class LineSocket extends EventEmitter {
-    constructor(options) {
-        super();
-        const o = options || {};
-        this.path = o.path;
-        this.retryMs = o.retryMs || RETRY_MS;
-        this._log = o.log || { info() {}, warn() {} };
-        this._onMessage = o.onMessage || function () {};
-        this.link = 'down';
-        this.linkCode = null;
-        this._open = false;
-        this._socket = null;
-        this._buf = '';
-        this._retryTimer = null;
-    }
+const PRESETS = [
+    { name: '커스텀(504x304)', rect: { x: 551, y: 214, w: 504, h: 304 } },
+    { name: '순정(1088x480)', rect: { x: 0, y: 0, w: 1088, h: 480 } }
+];
 
-    open() {
-        if (!this._open) {
-            this._open = true;
-            this._connect();
-        }
-    }
-
-    close() {
-        this._open = false;
-        clearTimeout(this._retryTimer);
-        this._retryTimer = null;
-        if (this._socket) {
-            /* forgotten here, so its late events cannot touch a new connection */
-            this._socket.end();
-            this._socket = null;
-        }
-        this.link = 'down';
-    }
-
-    connected() {
-        return this.link === 'up';
-    }
-
-    send(obj) {
-        if (this._socket && this.link === 'up') {
-            this._socket.write(JSON.stringify(obj) + '\n');
-        }
-    }
-
-    _connect() {
-        if (!this._open || this._socket) {
-            return;
-        }
-        const socket = net.connect(this.path);
-        this._socket = socket;
-        this._buf = '';
-        socket.setEncoding('utf8');
-        socket.on('connect', () => {
-            if (this._socket === socket) {
-                this._log.info(`connected to ${this.path}`);
-                this.link = 'up';
-                this.linkCode = null;
-                this.emit('connect');
-            }
-        });
-        socket.on('data', (chunk) => {
-            if (this._socket === socket) {
-                this._onData(chunk);
-            }
-        });
-        socket.on('error', (err) => {
-            if (this._socket !== socket) {
-                return;
-            }
-            const code = (err && err.code) || 'ERROR';
-            this.link = code === 'ENOENT' ? 'absent' : code === 'ECONNREFUSED' ? 'refused' : 'failed';
-            this.linkCode = code;
-            this._log.warn(`${this.path}: ${code}`);
-        });
-        socket.on('close', () => {
-            if (this._socket !== socket) {
-                return;
-            }
-            this._socket = null;
-            if (this.link === 'up') {
-                this._log.info(`${this.path}: connection closed`);
-                this.link = 'refused';
-            }
-            this.emit('close');
-            this._retryTimer = setTimeout(() => {
-                this._retryTimer = null;
-                this._connect();
-            }, this.retryMs);
-        });
-    }
-
-    _onData(chunk) {
-        this._buf += chunk;
-        let nl;
-        while ((nl = this._buf.indexOf('\n')) >= 0) {
-            const line = this._buf.slice(0, nl).trim();
-            this._buf = this._buf.slice(nl + 1);
-            if (!line) {
-                continue;
-            }
-            let msg = null;
-            try {
-                msg = JSON.parse(line);
-            } catch (e) {
-                this._log.warn(`bad line from ${this.path}: ${line.slice(0, 80)}`);
-            }
-            if (msg) {
-                this._onMessage(msg, line);
-            }
-        }
-    }
+function clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
 }
 
-class MapToggleControl extends EventEmitter {
-    /* options: ctlPath, retryMs, log ({info, warn}). Emits 'change' whenever
-     * statusText(), toggleLabel() or connected() may have changed. */
-    constructor(options) {
+function alignRect(r) {
+    const w = (clamp(Math.floor(+r.w || 0), 120, 1920) >> 2) << 2;
+    const h = (clamp(Math.floor(+r.h || 0), 80, 720) >> 1) << 1;
+    const x = clamp(Math.floor(+r.x || 0), 0, Math.max(0, 1920 - w));
+    const y = clamp(Math.floor(+r.y || 0), 0, Math.max(0, 720 - h));
+    return { x: x, y: y, w: w, h: h };
+}
+
+function round2(n) {
+    return Math.round(n * 100) / 100;
+}
+
+class AaMapControl extends EventEmitter {
+    constructor(opts) {
         super();
-        const o = options || {};
-        this._log = o.log || { info() {}, warn() {} };
-        this.status = null;   /* last {ev:'status',...} while connected */
+        opts = opts || {};
+        this._log = opts.log || console;
+        this._sockPath = opts.sockPath || DEFAULT_SOCK;
+        this._sock = null;
+        this._buf = '';
+        this._open = false;
+        this._reconnectTimer = null;
 
-        this.ctl = new LineSocket({
-            path: o.ctlPath || CTL_PATH,
-            retryMs: o.retryMs,
-            log: this._log,
-            onMessage: (msg) => this._onMessage(msg)
-        });
-        /* On (re)connect the producer resends its status, so drop the stale one. */
-        this.ctl.on('connect', () => { this.status = null; this.emit('change'); });
-        this.ctl.on('close', () => { this.status = null; this.emit('change'); });
+        this._connected = false;
+        this._state = 'unknown';
+        this._enabled = true;
+        this._source = '-';
+        this._rect = { x: 551, y: 214, w: 504, h: 304 };
+        this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
+        this._dirty = false;
+
+        this._tab = 'rect';     // 'rect' | 'adjust'
+        this._coarse = false;   // false=미세, true=크게
+        this._presetIdx = 0;
+        this._resetArmAt = 0;
+        this._note = '대기 중';
     }
 
-    /* Open the socket, reconnecting while open. */
     open() {
-        this.ctl.open();
-    }
-
-    /* Close it; the producer keeps running. */
-    close() {
-        this.ctl.close();
-        this.status = null;
+        if (this._open) return;
+        this._open = true;
+        this._connect();
         this.emit('change');
     }
 
-    connected() {
-        return this.ctl.connected();
-    }
-
-    /* ---- controls ---- */
-    enable() {
-        this.ctl.send({ cmd: 'enable' });
-    }
-
-    disable() {
-        this.ctl.send({ cmd: 'disable' });
-    }
-
-    /* Off -> enable; on or standby -> disable. */
-    toggle() {
-        if (this.isOn()) {
-            this.disable();
-        } else {
-            this.enable();
+    close() {
+        this._open = false;
+        if (this._reconnectTimer) {
+            clearTimeout(this._reconnectTimer);
+            this._reconnectTimer = null;
         }
+        if (this._sock) {
+            try { this._sock.destroy(); } catch (e) {}
+            this._sock = null;
+        }
+        this._connected = false;
     }
 
-    /* True while the map is enabled by the user (on or standby). The producer's
-     * explicit "enabled" flag wins; the state is the fallback. */
-    isOn() {
-        const s = this.status;
-        if (!s) {
+    _connect() {
+        if (!this._open || this._sock) return;
+        const sock = net.createConnection(this._sockPath);
+        this._sock = sock;
+        this._buf = '';
+
+        sock.on('connect', () => {
+            this._connected = true;
+            this._note = '소켓 연결됨';
+            this._send({ cmd: 'get_config' });
+            this.emit('change');
+        });
+
+        sock.on('data', (chunk) => {
+            this._buf += chunk.toString('utf8');
+            let idx;
+            while ((idx = this._buf.indexOf('\n')) >= 0) {
+                const line = this._buf.slice(0, idx).trim();
+                this._buf = this._buf.slice(idx + 1);
+                if (!line) continue;
+                try { this._onMessage(JSON.parse(line)); } catch (e) {}
+            }
+        });
+
+        sock.on('error', (err) => {
+            if (this._log && this._log.warn) {
+                this._log.warn('ctl.sock error: ' + (err && err.message));
+            }
+        });
+
+        sock.on('close', () => {
+            this._sock = null;
+            this._connected = false;
+            this._note = '본체 연결 끊김 (재연결 대기)';
+            this.emit('change');
+            if (this._open && !this._reconnectTimer) {
+                this._reconnectTimer = setTimeout(() => {
+                    this._reconnectTimer = null;
+                    this._connect();
+                }, RECONNECT_MS);
+            }
+        });
+    }
+
+    _send(obj) {
+        if (!this._sock || !this._connected) {
+            this._note = '본체 미연결 상태';
+            this.emit('change');
             return false;
         }
-        if (typeof s.enabled === 'boolean') {
-            return s.enabled;
-        }
-        return s.state === 'on' || s.state === 'standby' || s.state === 'holding';
-    }
-
-    /* ---- rendering ---- */
-    toggleLabel() {
-        return this.isOn() ? 'Turn off' : 'Turn on map on cluster';
-    }
-
-    statusText() {
-        if (this.ctl.link === 'down') {
-            return 'Connecting…';
-        }
-        if (!this.connected()) {
-            return 'Producer offline';
-        }
-        const s = this.status;
-        if (!s) {
-            return 'Connecting…';
-        }
-        switch (s.state) {
-        case 'on':
-            return 'On (mirroring)';
-        case 'holding':
-            return 'On (holding last map)';
-        case 'standby':
-            return 'On — waiting for CarPlay';
-        case 'off':
-            return 'Off';
-        default:
-            return s.state ? `State: ${s.state}` : 'Connecting…';
-        }
-    }
-
-    /* ---- internals ---- */
-    _onMessage(msg) {
-        if (msg && msg.ev === 'status') {
-            this.status = msg;
+        try {
+            this._sock.write(JSON.stringify(obj) + '\n');
+            return true;
+        } catch (e) {
+            this._note = '전송 실패: ' + (e && e.message);
             this.emit('change');
+            return false;
         }
-        /* {"ev":"log",...} and anything else are ignored by the minimal UI. */
+    }
+
+    _onMessage(m) {
+        if (!m || typeof m !== 'object') return;
+        if (typeof m.state === 'string') this._state = m.state;
+        if (typeof m.enabled === 'boolean') this._enabled = m.enabled;
+        if (typeof m.source === 'string') this._source = m.source;
+        if (!this._dirty) {
+            if (m.rect && typeof m.rect === 'object') this._rect = alignRect(m.rect);
+            if (m.adjust && typeof m.adjust === 'object') {
+                this._adjust = {
+                    zoom: round2(clamp(+m.adjust.zoom || 1.0, 0.5, 4.0)),
+                    panX: Math.round(+m.adjust.panX || 0),
+                    panY: Math.round(+m.adjust.panY || 0)
+                };
+            }
+        }
+        this.emit('change');
+    }
+
+    _sendPreview(note) {
+        this._dirty = true;
+        this._note = note;
+        this._send({ cmd: 'preview_region', rect: this._rect, adjust: this._adjust });
+        this.emit('change');
+    }
+
+    pressButton(idx) {
+        const now = Date.now();
+        if (idx !== 11) this._resetArmAt = 0;
+
+        // 0~3: 고정 버튼
+        if (idx === 0) {
+            const cmd = this._enabled ? 'disable' : 'enable';
+            this._note = this._enabled ? '미러링 끄기 요청' : '미러링 켜기 요청';
+            this._send({ cmd: cmd });
+            this.emit('change');
+            return;
+        }
+        if (idx === 1) {
+            this._tab = (this._tab === 'rect') ? 'adjust' : 'rect';
+            this._note = (this._tab === 'rect') ? '영역 조절 모드' : '확대 · 프리셋 모드';
+            this.emit('change');
+            return;
+        }
+        if (idx === 2) {
+            this._coarse = !this._coarse;
+            this._note = this._coarse ? '조절 단위: 크게' : '조절 단위: 미세';
+            this.emit('change');
+            return;
+        }
+        if (idx === 3) {
+            this._dirty = false;
+            this._note = '설정 저장 완료 (user-region.json)';
+            this._send({ cmd: 'save_region', rect: this._rect, adjust: this._adjust });
+            this.emit('change');
+            return;
+        }
+
+        // 4~11: 탭별 가변 버튼
+        if (this._tab === 'rect') {
+            const xyStep = this._coarse ? 20 : 2;
+            const wStep = this._coarse ? 20 : 4;
+            const hStep = this._coarse ? 20 : 2;
+            const r = Object.assign({}, this._rect);
+
+            if (idx === 4) r.x -= xyStep;
+            else if (idx === 5) r.x += xyStep;
+            else if (idx === 6) r.y -= xyStep;
+            else if (idx === 7) r.y += xyStep;
+            else if (idx === 8) r.w -= wStep;
+            else if (idx === 9) r.w += wStep;
+            else if (idx === 10) r.h -= hStep;
+            else if (idx === 11) r.h += hStep;
+
+            this._rect = alignRect(r);
+            this._sendPreview('영역 미리보기 반영');
+            return;
+        }
+
+        // 탭 2: 확대 · 이동 · 프리셋 · 초기화
+        const zStep = this._coarse ? 0.20 : 0.05;
+        const pStep = this._coarse ? 30 : 5;
+        const adj = Object.assign({}, this._adjust);
+
+        if (idx === 4) {
+            adj.zoom = round2(clamp(adj.zoom - zStep, 0.5, 4.0));
+            this._adjust = adj;
+            this._sendPreview('Zoom ' + adj.zoom.toFixed(2) + 'x');
+        } else if (idx === 5) {
+            adj.zoom = round2(clamp(adj.zoom + zStep, 0.5, 4.0));
+            this._adjust = adj;
+            this._sendPreview('Zoom ' + adj.zoom.toFixed(2) + 'x');
+        } else if (idx === 6) {
+            adj.panX = clamp(adj.panX - pStep, -600, 600);
+            this._adjust = adj;
+            this._sendPreview('PanX ' + adj.panX + 'px');
+        } else if (idx === 7) {
+            adj.panX = clamp(adj.panX + pStep, -600, 600);
+            this._adjust = adj;
+            this._sendPreview('PanX ' + adj.panX + 'px');
+        } else if (idx === 8) {
+            adj.panY = clamp(adj.panY - pStep, -400, 400);
+            this._adjust = adj;
+            this._sendPreview('PanY ' + adj.panY + 'px');
+        } else if (idx === 9) {
+            adj.panY = clamp(adj.panY + pStep, -400, 400);
+            this._adjust = adj;
+            this._sendPreview('PanY ' + adj.panY + 'px');
+        } else if (idx === 10) {
+            const p = PRESETS[this._presetIdx % PRESETS.length];
+            this._presetIdx = (this._presetIdx + 1) % PRESETS.length;
+            this._rect = alignRect(p.rect);
+            this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
+            this._sendPreview('프리셋 적용: ' + p.name);
+        } else if (idx === 11) {
+            if (!this._resetArmAt || (now - this._resetArmAt) > RESET_CONFIRM_MS) {
+                this._resetArmAt = now;
+                this._note = '초기화하려면 3초 내 다시 누르세요';
+                this.emit('change');
+            } else {
+                this._resetArmAt = 0;
+                this._dirty = false;
+                this._note = '기본값/테마로 초기화됨';
+                this._send({ cmd: 'reset_region' });
+                this.emit('change');
+            }
+        }
+    }
+
+    _shortSource() {
+        if (!this._source) return '-';
+        if (this._source.indexOf('user:') === 0) return '사용자';
+        if (this._source.indexOf('theme:') === 0) return '테마';
+        if (this._source.indexOf('default:') === 0) return '순정기본';
+        return this._source;
+    }
+
+    viewModel() {
+        const ok = this._connected;
+        const r = this._rect;
+        const a = this._adjust;
+        const dirtyMark = this._dirty ? ' *' : '';
+        const stepLabel = this._coarse ? '크게' : '미세';
+
+        const lines = [
+            'AA Map: ' + (ok ? (this._enabled ? 'ON (' + this._state + ')' : 'OFF') : '연결 안 됨') +
+                ' | 출처: ' + this._shortSource(),
+            '영역: X ' + r.x + '  Y ' + r.y + '  W ' + r.w + '  H ' + r.h + dirtyMark,
+            '화면: Zoom ' + a.zoom.toFixed(2) + 'x  PanX ' + a.panX + '  PanY ' + a.panY,
+            '모드: ' + (this._tab === 'rect' ? '[영역 조절]' : '[확대 · 프리셋]') + '  단위: ' + stepLabel,
+            this._note
+        ];
+
+        const fixed = [
+            { text: this._enabled ? '미러링 끄기 (ON)' : '미러링 켜기 (OFF)', enabled: ok },
+            { text: this._tab === 'rect' ? '모드: 확대·프리셋 >' : '모드: 영역 조절 >', enabled: true },
+            { text: '단위: ' + stepLabel, enabled: true },
+            { text: this._dirty ? '* 설정 저장' : '설정 저장', enabled: ok }
+        ];
+
+        let dynamic;
+        if (this._tab === 'rect') {
+            const xy = this._coarse ? 20 : 2;
+            const ws = this._coarse ? 20 : 4;
+            const hs = this._coarse ? 20 : 2;
+            dynamic = [
+                { text: 'X -' + xy, enabled: ok },
+                { text: 'X +' + xy, enabled: ok },
+                { text: 'Y -' + xy, enabled: ok },
+                { text: 'Y +' + xy, enabled: ok },
+                { text: 'W -' + ws, enabled: ok },
+                { text: 'W +' + ws, enabled: ok },
+                { text: 'H -' + hs, enabled: ok },
+                { text: 'H +' + hs, enabled: ok }
+            ];
+        } else {
+            const zs = this._coarse ? '0.20' : '0.05';
+            const ps = this._coarse ? 30 : 5;
+            const nextPreset = PRESETS[this._presetIdx % PRESETS.length].name;
+            const resetArmed = this._resetArmAt && (Date.now() - this._resetArmAt) <= RESET_CONFIRM_MS;
+            dynamic = [
+                { text: 'Zoom -' + zs, enabled: ok },
+                { text: 'Zoom +' + zs, enabled: ok },
+                { text: 'PanX -' + ps, enabled: ok },
+                { text: 'PanX +' + ps, enabled: ok },
+                { text: 'PanY -' + ps, enabled: ok },
+                { text: 'PanY +' + ps, enabled: ok },
+                { text: '프리셋: ' + nextPreset, enabled: ok },
+                { text: resetArmed ? '초기화 확인!' : '기본값 초기화', enabled: ok }
+            ];
+        }
+
+        return { lines: lines, buttons: fixed.concat(dynamic) };
     }
 }
 
-module.exports = { MapToggleControl, LineSocket, CTL_PATH };
+module.exports = { AaMapControl };

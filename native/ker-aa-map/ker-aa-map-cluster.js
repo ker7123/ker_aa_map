@@ -2,59 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 — produtor "CarPlay no cluster" (idrive7 / BMW G20, high_4_1)
 'use strict';
-/**
- * ker-aa-map-cluster.js (v2) — põe o MAPA do CarPlay no cluster, via cluster-render.
- * Roda NO CARRO, como root. Node 8+.
- *
- * v2:
- *  - Captura RAW com winston-grabber (RGBA direto, ~3x mais rápido que PNG).
- *  - GATE: assina CarPlayManager.onScreenChange (SOME/IP). Mostra o mapa só quando
- *    screenOwner = PROJECTED (CarPlay na frente); em NATIVE (menu BMW) esconde o
- *    layer e o mapa stock do BMW volta. (--no-gate = sempre ligado, como v1.)
- *
- * v3:
- *  - GATE DE FORMATO: só espelha quando o CarPlay está no layout "Dashboard"
- *    (mapa à esquerda + coluna de cards à direita). Dois testes: (1) meio colorido = mapa;
- *    (2) cor na direita CONCENTRADA, não espalhada (grade de células) = cards, não mapa.
- *    Rejeita mapa em tela cheia (cor espalhada na direita) e telas sem mapa (meio sem cor).
- *    Robusto a música/capa e a mapa sem rota. --no-require-format desliga. --calibrate afere.
- *
- * Fluxo por quadro (quando CarPlay na frente):
- *   winston-grabber -s center -n1 <tmp>.rgb  -> RGBA 1920x720
- *     -> crop da região do mapa -> escala p/ 1088x480 -> cr.pixels() no target 'map'
- *
- * Uso:
- *   node ker-aa-map-cluster.js [opções]
- *   --socket PATH     socket do cluster-render (padrão /dev/shm/cluster-render/render.sock)
- *   --target NAME     map | panel | hud (padrão map)
- *   --fps N           quadros/s (padrão 3; imagem inteira ~2MB enche o orçamento de 6MB/s)
- *   --crop X,Y,W,H    free-drive crop (padrão 140,220,1088,480 — 1:1, centered Dashboard map, me-arrow on-screen)
- *   --crop-nav X,Y,W,H  crop while projectedGuidanceActive (padrão 140,50,1088,480 — clips ETA / far-ahead)
- *   --fit MODE        cover | contain | fill (padrão fill with 1:1 crop)
- *   --scale MODE      nearest | bilinear (padrão nearest; mais rápido)
- *   --order ORD       rgba | bgra (ordem de canais do winston-grabber; padrão bgra)
- *   --capture BACK    raw | png (padrão raw=winston-grabber; png=ivi-screenshot-control)
- *   --no-gate         não usa o gate do CarPlay (sempre espelha)
- *   --gate-initial    front | menu (estado assumido antes do 1º evento; padrão front)
- *   --wayland DISP    WAYLAND_DISPLAY da captura (padrão wayland-0)
- *   --xdg DIR         XDG_RUNTIME_DIR da captura (padrão /run/wayland)
- *   --tmp PATH        arquivo bruto temporário (padrão /dev/shm/carplay_map_cap.rgb)
- *   --cap-size WxH    tamanho da captura (padrão 1920x720)
- *   --no-contend      não disputar o slot do mapa stock
- *   --once            1 quadro e sai (debug no carro)
- *   --no-require-format  não checar o formato (espelha qualquer tela do CarPlay)
- *   --hold-last       keep last Dashboard map on the cluster when layout leaves
- *                     Dashboard / CarPlay briefly drops (default ON; freeze, not live)
- *   --no-hold-last    hide immediately when not Dashboard (old behaviour)
- *   --fmt-map X0,Y0,X1,Y1   região "mapa" em frações 0..1 (padrão .10,.12,.58,.88)
- *   --fmt-right X0,Y0,X1,Y1 região "cards" em frações 0..1 (padrão .645,.06,.985,.95)
- *   --fmt-th SAT,TMAP,TCELLS limiares: sat/pixel, meio>=TMAP%, nº células dir<=TCELLS (padrão 40,5,7)
- *   --fmt-cells COLS,ROWS,CELLTH grade da direita e limiar de célula colorida (padrão 4,4,15)
- *   --calibrate       captura 1 quadro, imprime sat meio/dir + veredito e sai
- *   --infile PATH     OFFLINE: lê PNG (ou .rgb c/ --cap-size), processa e sai
- *   --save PATH       grava o RGBA processado como PNG (debug/preview)
- *   --verbose
- */
 
 const fs = require('fs');
 const zlib = require('zlib');
@@ -130,7 +77,6 @@ function sourceRect(crop, outW, outH, fit) {
     if (cropA > outA) { const nw = crop.h * outA; return { x: crop.x + (crop.w - nw) / 2, y: crop.y, w: nw, h: crop.h }; }
     const nh = crop.w / outA; return { x: crop.x, y: crop.y + (crop.h - nh) / 2, w: crop.w, h: nh };
 }
-/* lê R,G,B de um pixel (x,y) respeitando bgr; escreve em px[0..2] */
 function readRGB(img, x, y, px) {
     const i = (y * img.width + x) * img.channels;
     if (img.bgr) { px[0] = img.data[i + 2]; px[1] = img.data[i + 1]; px[2] = img.data[i]; }
@@ -170,15 +116,7 @@ function processImage(img, opts) {
     return { width: outW, height: outH, rgba: out };
 }
 
-/* ---------------------------------------------------------------- detector de formato (Dashboard do CarPlay) */
-/* Dashboard = mapa COLORIDO à esquerda + coluna de cards à direita. Dois testes:
- *  1) MEIO (mapa) colorido: % de pixels saturados (|max-min|>satTh) >= tMap.
- *  2) DIREITA não é mapa: a cor na direita tem que estar CONCENTRADA, não espalhada.
- *     Divide a coluna direita numa grade cols×rows; conta células "coloridas"
- *     (sat% > cellTh). Mapa em tela cheia espalha cor por ~todas as células (12-13/16);
- *     card de música concentra a capa em 1-2 células. Exige nº de células <= tCells.
- * Medido no carro: Dash 0-2 células, tela cheia 12-13 (margem grande). Robusto a
- * música/capa, mapa sem rota e zoom. Ordem de canais (rgba/bgra) não importa p/ max-min. */
+/* ---------------------------------------------------------------- detector de formato */
 function satPct(img, x0, y0, x1, y1, satTh, step) {
     const X0 = (x0 * img.width) | 0, Y0 = (y0 * img.height) | 0, X1 = (x1 * img.width) | 0, Y1 = (y1 * img.height) | 0;
     const sx = Math.max(1, ((X1 - X0) / step) | 0), sy = Math.max(1, ((Y1 - Y0) / step) | 0);
@@ -192,7 +130,6 @@ function satPct(img, x0, y0, x1, y1, satTh, step) {
     }
     return n ? 100 * sat / n : 0;
 }
-/* nº de células da coluna direita (grade cols×rows) com sat% acima de cellTh */
 function rightCells(img, f) {
     let nc = 0;
     for (let cx = 0; cx < f.cols; cx++) for (let cy = 0; cy < f.rows; cy++) {
@@ -202,7 +139,6 @@ function rightCells(img, f) {
     }
     return nc;
 }
-/* Warm-smooth copper/brown panes (clock + weather + sunrise). Textured maps keep higher MAD. */
 function regionWarmMad(img, x0, y0, x1, y1, step) {
     const X0 = (x0 * img.width) | 0, Y0 = (y0 * img.height) | 0, X1 = (x1 * img.width) | 0, Y1 = (y1 * img.height) | 0;
     const sx = Math.max(1, ((X1 - X0) / Math.max(1, step)) | 0), sy = Math.max(1, ((Y1 - Y0) / Math.max(1, step)) | 0);
@@ -221,7 +157,6 @@ function regionWarmMad(img, x0, y0, x1, y1, step) {
     for (let i = 0; i < ys.length; i++) mad += Math.abs(ys[i] - mean);
     return { warm: warm / n, mad: mad / n };
 }
-/* Me-arrow / route / water cyan-blue — positive “this is a map” signal. */
 function navBlueFrac(img, f) {
     const X0 = (f.mapX0 * img.width) | 0, Y0 = (f.mapY0 * img.height) | 0;
     const X1 = (f.mapX1 * img.width) | 0, Y1 = (f.mapY1 * img.height) | 0;
@@ -240,7 +175,6 @@ function navBlueFrac(img, f) {
 function isWeatherWidget(img, f) {
     const mid = regionWarmMad(img, f.mapX0, f.mapY0, f.mapX1, f.mapY1, f.step || 70);
     const right = regionWarmMad(img, f.rX0, f.rY0, f.rX1, f.rY1, f.step || 70);
-    /* Full weather/clock page paints copper mid + warm right. Maps keep right cards cool/gray. */
     if (mid.warm >= 0.32 && mid.mad < 45 && right.warm >= 0.22 && right.mad < 48) return true;
     if (mid.warm >= 0.40 && right.warm >= 0.30) return true;
     if (mid.warm >= 0.45 && mid.mad < 38) return true;
@@ -250,10 +184,8 @@ function detectDashboard(img, f) {
     const satMap = satPct(img, f.mapX0, f.mapY0, f.mapX1, f.mapY1, f.satTh, f.step);
     const cells = rightCells(img, f);
     const navBlue = navBlueFrac(img, f);
-    /* Weather/clock pages: warm-smooth + almost no nav-blue. Real Waze/Maps keep blue or fail warm. */
     const widget = isWeatherWidget(img, f) && navBlue < 0.006;
     const classic = satMap >= f.tMap && cells <= f.tCells && !widget;
-    /* Tiny nav-blue with card column = map Dashboard even if sat is soft (dark Waze). */
     const blueMap = navBlue >= 0.008 && cells <= Math.max(f.tCells, 9) && !widget;
     const dashboard = !widget && (classic || blueMap);
     return {
@@ -261,7 +193,6 @@ function detectDashboard(img, f) {
         navBlue: navBlue, widget: widget, classic: classic, blueMap: blueMap
     };
 }
-/* img (rgb/rgba/bgra) -> RGBA reto (p/ salvar com encodePNG em --calibrate/debug) */
 function toRGBA(img) {
     const out = Buffer.alloc(img.width * img.height * 4), px = [0, 0, 0];
     for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
@@ -271,11 +202,7 @@ function toRGBA(img) {
     return out;
 }
 
-
-/* ---------------------------------------------------------------- AA test: snapshots to a USB stick (ker7123) */
-/* --snap-usb SEC: every SEC seconds, when the centre screen changed, save the full raw capture as PNG to
-   <USB stick>/aa-snaps/. The head unit mounts sticks read-only: the stick (/dev/sd* only) is remounted rw for
-   each write and back to ro right after, with fsync, so pulling the key/stick between writes is safe. --snap-max N caps the count. */
+/* ---------------------------------------------------------------- AA test: snapshots to a USB stick */
 const snap = { last: 0, sig: null, n: 0, warned: '' };
 function snapSig(img) {
     const d = img.data, step = 4 * 997; let a = 0, b = 0;
@@ -300,7 +227,7 @@ function snapUsb(a, img, tag) {
     if (now - snap.last < a.snapUsb * 1000) return;
     snap.last = now;
     const sig = snapSig(img);
-    if (sig === snap.sig) return;                       /* screen did not change: nothing new to keep */
+    if (sig === snap.sig) return;
     const st = usbStick();
     if (!st) { if (snap.warned !== 'nostick') { log('snap: no USB stick'); snap.warned = 'nostick'; } return; }
     const cp = require('child_process'), dir = path.join(st.mp, 'aa-snaps');
@@ -322,10 +249,7 @@ function snapUsb(a, img, tag) {
     if (remounted) { try { cp.execFileSync('sync'); cp.execFileSync('mount', ['-o', 'remount,ro', st.mp], { stdio: 'pipe', timeout: 10000 }); } catch (e) { log('snap: back to ro failed: ' + (e.message || e)); } }
 }
 
-
-/* ---------------------------------------------------------------- area downscale (ker7123, --scale area) */
-/* Box-average the crop down to the output size first (sharp text at ~0.44x, no aliasing), then the normal
-   path copies it 1:1. Returns { img, crop } for processToYUV / processImage. */
+/* ---------------------------------------------------------------- area downscale */
 function areaPrep(img, crop, ow, oh) {
     const c = clampCrop(crop, img.width, img.height), ch = img.channels, sw = img.width, d = img.data;
     const out = Buffer.alloc(ow * oh * 4), fx = c.w / ow, fy = c.h / oh;
@@ -357,8 +281,6 @@ function sampleRGB(img, fx, fy, nearest, px) {
         for (let k = 0; k < 3; k++) { const top = a[k] + (b[k] - a[k]) * ax, bot = c[k] + (d[k] - c[k]) * ax; px[k] = (top + (bot - top) * ay) | 0; }
     }
 }
-/* RGBA -> atlas YUV 4:2:0 (full-range BT.601): Y(vw×vh) + U|V nas vh/2 linhas de baixo.
- * 1:1 crop uses direct pixel copy (sharper). Chroma averages a 2×2 block (less bleed). */
 function processToYUV(img, opts) {
     const vw = opts.outW, vh = opts.outH, nearest = opts.scale !== 'bilinear';
     const crop = clampCrop(opts.crop, img.width, img.height);
@@ -414,7 +336,6 @@ function processToYUV(img, opts) {
     }
     return atlas;
 }
-/* atlas YUV -> RGBA (só p/ --save/preview offline; inverso full-range BT.601) */
 function yuvAtlasToRGBA(atlas, vw, vh) {
     const out = Buffer.alloc(vw * vh * 4), base = vw * vh, half = vw >> 1;
     for (let y = 0; y < vh; y++) for (let x = 0; x < vw; x++) {
@@ -425,10 +346,7 @@ function yuvAtlasToRGBA(atlas, vw, vh) {
     return out;
 }
 
-/* ---------------------------------------------------------------- gate CarPlay (SOME/IP) */
-/* If the screen gate cannot start while initialFront is false (--gate-initial menu),
- * leave front=false forever and the mirror never runs. Fall back to front=true and
- * rely on the Dashboard format detector (and stock UI rejection) instead. */
+/* ---------------------------------------------------------------- gate CarPlay */
 function openGateWithoutScreenOwner(state, log, onChange, why) {
     state.ok = false;
     if (!state.front) {
@@ -453,7 +371,6 @@ function startGate(initialFront, log, onChange) {
         events: { onScreenChange: { id: 32773, groups: [5], schema: { t: 'Enum', e: { PROJECTED: 0, NATIVE: 1 } } } },
         eventGroups: { fields: { '32770': [2] }, events: { '32773': [5] } }
     };
-    /* guidance: true/false/null(desconhecido). null = ainda não soubemos -> não bloqueia. */
     const setGuidance = (v) => {
         const g = (v === true || v === 1 || v === 'true');
         if (g !== state.guidance) { state.guidance = g; onChange(state.front, 'guidance=' + g); }
@@ -471,12 +388,7 @@ function startGate(initialFront, log, onChange) {
     return state;
 }
 
-
-/* ---------------------------------------------------------------- AA gate (ker7123): Android Auto in front? */
-/* AndroidAutoProjectedManager 0xFB73 (64371) inst 128 (car catalogue 2026-12-08): isVideoStreaming (getter 1,
-   notifier 32769 / group 1) = the phone is sending its screen = Android Auto is what the centre display shows;
-   projectedGuidanceActive (getter 2, notifier 32770 / group 2); videoFocusRequest (event 32776 / group 8) logged only.
-   Same contract as startGate: state { front, guidance, ok }, onChange(front, why). */
+/* ---------------------------------------------------------------- AA gate */
 function startAaGate(initialFront, log, onChange) {
     const state = { front: initialFront, guidance: null, ok: false };
     let someip;
@@ -517,7 +429,7 @@ function startAaGate(initialFront, log, onChange) {
     return state;
 }
 
-/* ---------------------------------------------------------------- socket de controle (o app liga/desliga) */
+/* ---------------------------------------------------------------- socket de controle (0.2.0 확장) */
 function groupGid(name) {
     try { const l = fs.readFileSync('/etc/group', 'utf8').split('\n').find((x) => x.indexOf(name + ':') === 0); if (l) return parseInt(l.split(':')[2], 10) || -1; } catch (e) {}
     return -1;
@@ -538,7 +450,7 @@ function startControl(sockPath, status, onCmd, log) {
                 const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
                 if (!line) continue;
                 let m; try { m = JSON.parse(line); } catch (e) { continue; }
-                if (m.cmd && m.cmd !== 'status') onCmd(m.cmd);
+                onCmd(m, sock);
                 clients.forEach((c) => send(c, status()));
             }
         });
@@ -547,7 +459,7 @@ function startControl(sockPath, status, onCmd, log) {
     srv.on('error', (e) => log('control: ' + (e && e.message || e)));
     srv.listen(sockPath, () => {
         try { const g = groupGid('tm_oap_app'); if (g >= 0) fs.chownSync(sockPath, 0, g); fs.chmodSync(sockPath, parseInt('660', 8)); } catch (e) { log('control perm: ' + (e && e.message || e)); }
-        log('socket de controle em ' + sockPath + ' (enable/disable/status)');
+        log('socket de controle em ' + sockPath + ' (enable/disable/status/preview/save/reset)');
     });
     return { status: () => clients.forEach((c) => send(c, status())) };
 }
@@ -571,7 +483,6 @@ function grab(a, cb) {
 /* ---------------------------------------------------------------- args */
 function parseArgs(argv) {
     const a = { socket: '/dev/shm/cluster-render/render.sock', target: 'map', fps: 3,
-        /* Exact cluster size (1088x480) = 1:1. x=140 centers Dashboard map; y=220 keeps me-arrow visible. */
         crop: { x: 140, y: 220, w: 1088, h: 480 },
         cropNav: { x: 140, y: 50, w: 1088, h: 480 },
         fit: 'fill', scale: 'bilinear', order: 'bgra',
@@ -585,7 +496,6 @@ function parseArgs(argv) {
         const k = argv[i];
         if (k === '--socket') a.socket = argv[++i];
         else if (k === '--target') a.target = argv[++i];
-        /* AA test: --rect X,Y,W,H = layer position/size on the target (use with --target panel). W,H rounded down to even. */
         else if (k === '--rect') { const m = (argv[++i] || '').split(','); a.rect = { x: +m[0] | 0, y: +m[1] | 0, w: (+m[2] >> 2) << 2, h: (+m[3] >> 1) << 1 }; }
         else if (k === '--region') a.regionPath = argv[++i];
         else if (k === '--user-region') a.userRegionPath = argv[++i];
@@ -660,13 +570,14 @@ function runOffline(a, outW, outH) {
 }
 
 function main() {
-    const { resolveRegion, applyAdjust } = require('./region-loader');
+    const { resolveRegion, applyAdjust, alignRect, saveUserRegion, USER_REGION_PATH } = require('./region-loader');
     const rawArgv = process.argv.slice(2);
-    const a = resolveRegion(parseArgs(rawArgv), rawArgv);
-    const outW = a.rect ? a.rect.w : SIZES[a.target][0], outH = a.rect ? a.rect.h : SIZES[a.target][1];
-    const posX = a.rect ? a.rect.x : 0, posY = a.rect ? a.rect.y : 0;
+    let a = resolveRegion(parseArgs(rawArgv), rawArgv);
+    let outW = a.rect ? a.rect.w : SIZES[a.target][0], outH = a.rect ? a.rect.h : SIZES[a.target][1];
+    let posX = a.rect ? a.rect.x : 0, posY = a.rect ? a.rect.y : 0;
+    let layerW = outW, layerH = outH;
     a.interval = Math.round(1000 / a.fps);
-    a.fmtInterval = 350; /* CarPlay na frente mas formato errado: sonda ~3x/s até voltar */
+    a.fmtInterval = 350;
     if (a.infile) { runOffline(a, outW, outH); return; }
 
     if (a.calibrate) {
@@ -684,7 +595,6 @@ function main() {
         return;
     }
 
-    /* Prefer sibling copy (legacy SSH install); else robertn's cluster-render. */
     var ClusterRender;
     (function loadClusterRenderClient() {
         var candidates = [
@@ -709,7 +619,6 @@ function main() {
             (lastErr && lastErr.message || lastErr));
     })();
     try {
-        /* Only the live install symlink — leftover /run after uninstall must not block. */
         if (fs.existsSync('/var/opt/waze-on-cluster/current')) {
             console.error('RECUSADO: waze-on-cluster esta instalado. Este espelho e outro app e disputa o mesmo slot do mapa.');
             console.error('Desinstale waze-on-cluster (Store) antes de usar ker-aa-map.');
@@ -724,9 +633,13 @@ function main() {
     cr.on('budget', (c, m, why) => log('budget ' + c + '/' + m + ' KB/s' + (why ? ': ' + why : '')));
     cr.on('refused', (op, ref, why) => log('RECUSADO ' + op + (why ? ': ' + why : '')));
 
-    const ref = a.mode === 'video'
-        ? cr.video({ target: a.target, x: posX, y: posY, w: outW, h: outH, vw: outW, vh: outH, fps: Math.max(1, Math.round(a.fps)), contend: a.contend })
-        : cr.image({ target: a.target, x: posX, y: posY, w: outW, h: outH, iw: outW, ih: outH, contend: a.contend, sampling: 'bilinear' });
+    function createLayer(x, y, w, h) {
+        return a.mode === 'video'
+            ? cr.video({ target: a.target, x: x, y: y, w: w, h: h, vw: w, vh: h, fps: Math.max(1, Math.round(a.fps)), contend: a.contend })
+            : cr.image({ target: a.target, x: x, y: y, w: w, h: h, iw: w, ih: h, contend: a.contend, sampling: 'bilinear' });
+    }
+
+    let ref = createLayer(posX, posY, outW, outH);
     if (!ref) { console.error(a.mode + ' layer recusado'); process.exit(1); }
     log('alvo ' + a.target + ' ' + outW + 'x' + outH + ' (' + a.mode + '), crop-free ' + [a.crop.x, a.crop.y, a.crop.w, a.crop.h].join(',') +
         ', crop-nav ' + [a.cropNav.x, a.cropNav.y, a.cropNav.w, a.cropNav.h].join(',') +
@@ -746,29 +659,117 @@ function main() {
         log('>> screenOwner=' + o + ' -> ' + (front ? 'CarPlay front' : (a.holdLast && hold.has ? 'hold last map' : 'hide')));
         if (hub) hub.status();
     }) : { front: true, guidance: null, ok: false };
-    /* --aa-observe: the Android Auto signal is only watched (log + snapshot names), the map is never hidden by it */
     const aaObs = a.aaObserve ? startAaGate(true, log, (front, o) => log('>> AA observe: front=' + front + ' (' + o + ')')) : null;
-    let fmtState = null; /* null = ainda não capturou; true = Dashboard; false = outro formato */
+    let fmtState = null;
+
     function ctlStatus() {
         const fmtOk = !a.requireFormat || fmtState === true;
         const live = ctlState.masterEnabled && gate.front && (!a.requireGuidance || gate.guidance !== false) && fmtOk;
         const holding = !!(a.holdLast && hold.has && hold.fromMap && ctlState.masterEnabled && !live);
-        return { ev: 'status', state: !ctlState.masterEnabled ? 'off' : (live ? 'on' : (holding ? 'holding' : 'standby')),
-            mode: 'mirror', note: 'Dashboard map only; weather/widgets hold last map (never live)',
-            enabled: ctlState.masterEnabled, carplay: !!gate.front, guidance: gate.guidance, format: fmtState,
-            holding: holding };
+        return {
+            ev: 'status',
+            state: !ctlState.masterEnabled ? 'off' : (live ? 'on' : (holding ? 'holding' : 'standby')),
+            mode: 'mirror',
+            note: 'Dashboard map only; weather/widgets hold last map',
+            enabled: ctlState.masterEnabled,
+            carplay: !!gate.front,
+            guidance: gate.guidance,
+            format: fmtState,
+            holding: holding,
+            rect: a.rect || { x: posX, y: posY, w: outW, h: outH },
+            adjust: a.adjust || { zoom: 1.0, panX: 0, panY: 0 },
+            source: a.regionSource
+        };
     }
-    hub = a.control ? startControl(a.ctlSock, ctlStatus, (cmd) => {
-        if (cmd === 'enable') ctlState.masterEnabled = true;
-        else if (cmd === 'disable') {
+
+    let debounceTimer = null;
+    let shownState = null;
+    let atlasBuf = null, holdSavedAt = 0;
+
+    function updateRegionLive(newRect, newAdjust) {
+        if (newRect) {
+            const aligned = alignRect(newRect);
+            if (aligned) {
+                a.rect = aligned;
+                posX = aligned.x; posY = aligned.y;
+                outW = aligned.w; outH = aligned.h;
+            }
+        }
+        if (newAdjust) {
+            a.adjust = {
+                zoom: Math.max(0.5, Math.min(4.0, +newAdjust.zoom || 1.0)),
+                panX: +newAdjust.panX || 0,
+                panY: +newAdjust.panY || 0
+            };
+        }
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+            log('>> live preview: rect=' + JSON.stringify(a.rect) + ' adjust=' + JSON.stringify(a.adjust));
+            try {
+                if (outW !== layerW || outH !== layerH) {
+                    if (ref) {
+                        try {
+                            if (typeof cr.remove === 'function') cr.remove(ref);
+                            else if (typeof cr.destroy === 'function') cr.destroy(ref);
+                            else cr.set(ref, { visible: false });
+                        } catch (e) {}
+                    }
+                    const nextRef = createLayer(posX, posY, outW, outH);
+                    if (nextRef) {
+                        ref = nextRef;
+                        layerW = outW;
+                        layerH = outH;
+                        shownState = null;
+                        atlasBuf = null;
+                        hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
+                        return;
+                    }
+                }
+                if (ref) cr.set(ref, { x: posX, y: posY, w: outW, h: outH });
+            } catch (e) {
+                log('live preview set failed: ' + e.message);
+            }
+        }, 180);
+    }
+
+    hub = a.control ? startControl(a.ctlSock, ctlStatus, (m, sock) => {
+        const cmd = (m && m.cmd) || '';
+        if (cmd === 'enable') {
+            ctlState.masterEnabled = true;
+            log('>> control: enable');
+        } else if (cmd === 'disable') {
             ctlState.masterEnabled = false;
             hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
+            log('>> control: disable');
+        } else if (cmd === 'preview_region') {
+            updateRegionLive(m.rect, m.adjust);
+        } else if (cmd === 'save_region') {
+            if (m.rect || m.adjust) updateRegionLive(m.rect, m.adjust);
+            const saveCfg = { rect: a.rect, adjust: a.adjust };
+            const ok = saveUserRegion(saveCfg);
+            if (ok) {
+                a.regionSource = 'user:' + USER_REGION_PATH;
+                log('>> control: saved user region to ' + USER_REGION_PATH);
+            } else {
+                log('>> control: failed to save user region');
+            }
+        } else if (cmd === 'reset_region') {
+            try {
+                if (fs.existsSync(USER_REGION_PATH)) fs.unlinkSync(USER_REGION_PATH);
+            } catch (e) {}
+            a = resolveRegion(parseArgs(rawArgv), rawArgv);
+            outW = a.rect ? a.rect.w : SIZES[a.target][0];
+            outH = a.rect ? a.rect.h : SIZES[a.target][1];
+            posX = a.rect ? a.rect.x : 0;
+            posY = a.rect ? a.rect.y : 0;
+            updateRegionLive(a.rect, a.adjust);
+            log('>> control: reset region to defaults/theme');
+        } else if (cmd === 'get_config') {
+            try { sock.write(JSON.stringify(ctlStatus()) + '\n'); } catch (e) {}
         }
-        log('>> controle: ' + cmd);
     }, log) : null;
 
-    let stopped = false, frames = 0, t0 = Date.now(), shownState = null;
-    let atlasBuf = null, holdSavedAt = 0;
+    let stopped = false, frames = 0, t0 = Date.now();
     const HOLD_MS = 250;
     function apply(want) {
         if (want && shownState !== true) { cr.set(ref, { visible: true }); shownState = true; }
@@ -783,7 +784,6 @@ function main() {
         } catch (e) { log('hold re-push failed: ' + e.message); }
     }
     function saveHold(kind, buf) {
-        /* Only real map frames may become the hold buffer (never weather/widgets). */
         hold.has = true; hold.kind = kind; hold.fromMap = true;
         const now = Date.now();
         if (!hold.buf || hold.buf.length !== buf.length) hold.buf = Buffer.alloc(buf.length);
@@ -810,11 +810,9 @@ function main() {
             hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
             apply(false); setTimeout(tick, 400); return;
         }
-        /* Live capture only while CarPlay is in front (+ guidance if required). */
         const base = gate.front && (!a.requireGuidance || gate.guidance !== false);
         if (!base) {
             keepOrHide(gate.front ? 'guidance' : 'CarPlay not front');
-            /* snapshots go on while hidden (tagged), so a wrong gate can be seen on the stick */
             if (a.snapUsb && Date.now() - snap.last >= a.snapUsb * 1000) {
                 return grab(a, (e2, img2) => { if (!e2) snapUsb(a, img2, 'hidden'); setTimeout(tick, 400); });
             }
@@ -829,7 +827,6 @@ function main() {
                 return setTimeout(tick, 500);
             }
             snapUsb(a, img, 'shown' + (aaObs ? '_aa' + (aaObs.front ? 1 : 0) + (aaObs.ok ? '' : 'x') : ''));
-            /* Format every frame: map Dashboard live; weather/widgets/home → hold last map only. */
             if (a.requireFormat) {
                 const d = detectDashboard(img, a.fmt);
                 if (d.dashboard !== fmtState) {
