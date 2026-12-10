@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "id": "ker_aa_map_toggle",
-  "version": "0.2.0",
-  "tree": "ker_aa_map_toggle@0.2.0",
+  "version": "0.2.1",
+  "tree": "ker_aa_map_toggle@0.2.1",
   "modules": [
     "src/app.js",
     "src/control.js"
