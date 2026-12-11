@@ -83,6 +83,7 @@ class AaMapControl extends EventEmitter {
         this._buf = '';
 
         sock.on('connect', () => {
+            if (this._sock !== sock) return;
             this._connected = true;
             this._note = '소켓 연결됨';
             this._send({ cmd: 'get_config' });
@@ -90,7 +91,8 @@ class AaMapControl extends EventEmitter {
         });
 
         sock.on('data', (chunk) => {
-            this._buf += chunk.toString('utf8');
+            if (this._sock !== sock) return;
+            this._buf += chunk;
             let idx;
             while ((idx = this._buf.indexOf('\n')) >= 0) {
                 const line = this._buf.slice(0, idx).trim();
@@ -106,7 +108,9 @@ class AaMapControl extends EventEmitter {
             }
         });
 
+        sock.setEncoding('utf8');
         sock.on('close', () => {
+            if (this._sock !== sock) return;
             this._sock = null;
             this._connected = false;
             this._note = '본체 연결 끊김 (재연결 대기)';
@@ -162,6 +166,7 @@ class AaMapControl extends EventEmitter {
     }
 
     pressButton(idx) {
+        if (!this._connected && idx !== 1 && idx !== 2) return;
         const now = Date.now();
         if (idx !== 11) this._resetArmAt = 0;
 
@@ -185,9 +190,10 @@ class AaMapControl extends EventEmitter {
             return;
         }
         if (idx === 3) {
-            this._dirty = false;
-            this._note = '설정 저장 완료 (user-region.json)';
-            this._send({ cmd: 'save_region', rect: this._rect, adjust: this._adjust });
+            if (this._send({ cmd: 'save_region', rect: this._rect, adjust: this._adjust })) {
+                this._dirty = false;
+                this._note = '설정 저장 요청';
+            }
             this.emit('change');
             return;
         }
@@ -324,7 +330,12 @@ class AaMapControl extends EventEmitter {
             ];
         }
 
-        return { lines: lines, buttons: fixed.concat(dynamic) };
+        return {
+            lines: lines, buttons: fixed.concat(dynamic),
+            connected: ok, state: this._state, enabled: this._enabled,
+            source: this._shortSource(), note: this._note, dirty: this._dirty,
+            rect: { ...r }, adjust: { ...a }, tab: this._tab, coarse: this._coarse
+        };
     }
 }
 

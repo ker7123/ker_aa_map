@@ -25,21 +25,21 @@ ker_aa_map/
 ├── LICENSE                        # 오픈소스 라이선스 전문
 ├── README.md                      # 프로젝트 안내 문서
 ├── native/
-│   └── ker-aa-map/                # 계기판 렌더링 백그라운드 서비스 (tool, v0.2.0)
+│   └── ker-aa-map/                # 계기판 렌더링 백그라운드 서비스 (tool, v0.2.1)
 │       ├── component.json
 │       ├── ker-aa-map-cluster.js  # 캡처·인코딩·IPC 소켓 서버
 │       ├── region-loader.js       # 계층형 영역/보정 설정 로더
 │       ├── check-conflict.js      # 타 계기판 지도 앱 충돌 검사
 │       └── ker-aa-map.service     # systemd 유닛 파일
 └── app/
-    └── ker_aa_map_toggle/         # iDrive 센터 디스플레이 설정 앱 (app, v0.2.0)
+    └── ker_aa_map_toggle/         # iDrive 센터 디스플레이 설정 앱 (app, v0.2.2)
         ├── mgu-app.json
         ├── release.json
-        ├── ker_aa_map_toggle@0.2.0.src.tgz
+        ├── ker_aa_map_toggle@0.2.2.src.tgz
         ├── src/
         │   ├── app.js             # OAP RHMI 애플리케이션 수명 주기 및 바인딩
         │   └── control.js         # /dev/shm/ker-aa-map/ctl.sock 제어 클라이언트
-        └── ker_aa_map_toggle@0.2.0/
+        └── ker_aa_map_toggle@0.2.2/
             └── rhmiData/          # ID7 RHMI 레이아웃 및 리소스
 ```
 
@@ -55,9 +55,16 @@ ker_aa_map/
 
 1. 헤드유닛의 **MGU Store** 앱을 실행합니다.
 2. 저장소 목록에 본 GitHub 저장소(`https://github.com/ker7123/ker_aa_map`)를 등록하고 새로고침합니다.
-3. 아래 두 항목을 순서대로 설치합니다.
+3. **KER AA Map** 서비스를 설치하고 센터 화면에서 사용할 앱을 선택합니다.
    * **KER AA Map** (`native/ker-aa-map`, `tool`)
-   * **KER AA Map Toggle** (`app/ker_aa_map_toggle`, `app`)
+   * **KER AA Map Center** (`apps/ker_aa_map_center`, `app`)
+   * **KER AA Map Toggle** (`app/ker_aa_map_toggle`, 기본 iDrive 목록 앱)
+
+### KER AA Map Center
+
+**Apps → KER AA Map Center**에서 계기판 출력 영역과 미러링 상태를 확인합니다. **위치 · 크기**에서 X/Y/W/H를 조절하고, **확대 · 프리셋**에서 배율, 화면 이동, 프리셋과 초기화를 선택합니다. 현재 값은 **설정 저장**으로 저장합니다.
+
+센터 앱은 터치 입력을 지원하는 MGU 렌더러, `mgu-deploy` 0.7.0 이상과 `app-privacy` 1.0.0 이상이 필요합니다. MGU Store는 헤드유닛의 BMW SDK를 전달하고 `tools/build_center.py`로 한국어 ID7 패키지를 빌드합니다.
 
 ## 영역 설정 우선순위 (`region-loader.js`)
 
