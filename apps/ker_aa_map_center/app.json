@@ -2,18 +2,36 @@
   "id": "ker_aa_map_center",
   "title": "KER AA Map Center",
   "description": "Android Auto cluster mirroring controls for the BMW ID7 centre display",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "vendor": "ker7123",
   "loggingId": "KAAM",
   "iconGlyph": "MAP",
-  "mguHmi": ["ID7"],
+  "mguHmi": [
+    "ID7"
+  ],
   "screens": [
-    { "name": "MAIN", "kind": "canvas", "title": "KER AA Map Center", "bar": false }
+    {
+      "name": "MAIN",
+      "kind": "canvas",
+      "title": "KER AA Map Center",
+      "bar": false
+    }
   ],
   "settings": [
-    { "key": "theme", "label": "Theme", "type": "choice", "default": "amber", "options": [["amber", "Amber"]] }
+    {
+      "key": "theme",
+      "label": "Theme",
+      "type": "choice",
+      "default": "amber",
+      "options": [
+        [
+          "amber",
+          "Amber"
+        ]
+      ]
+    }
   ],
   "requires": {
-    "ker-aa-map": "0.2.1"
+    "ker-aa-map": "0.2.2"
   }
 }

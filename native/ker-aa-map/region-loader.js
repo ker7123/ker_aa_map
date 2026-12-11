@@ -37,13 +37,15 @@ function readJsonSafe(p) {
     }
 }
 
-function saveUserRegion(cfg) {
+function saveUserRegion(cfg, userPath) {
+    userPath = userPath || USER_REGION_PATH;
     try {
-        const dir = path.dirname(USER_REGION_PATH);
+        const dir = path.dirname(userPath);
         if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
+            fs.mkdirSync(dir);
         }
         const data = {
+            target: cfg.target === 'panel' ? 'panel' : cfg.target === 'hud' ? 'hud' : 'map',
             rect: cfg.rect ? alignRect(cfg.rect) : null,
             adjust: cfg.adjust ? {
                 zoom: Math.max(0.5, Math.min(4.0, +(+cfg.adjust.zoom).toFixed(2) || 1.0)),
@@ -51,9 +53,9 @@ function saveUserRegion(cfg) {
                 panY: Math.round(+cfg.adjust.panY || 0)
             } : Object.assign({}, DEFAULT_ADJUST)
         };
-        const tmpPath = USER_REGION_PATH + '.tmp';
+        const tmpPath = userPath + '.tmp';
         fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-        fs.renameSync(tmpPath, USER_REGION_PATH);
+        fs.renameSync(tmpPath, userPath);
         return true;
     } catch (e) {
         return false;

@@ -133,3 +133,7 @@ ker_aa_map/
 
 * `native/ker-aa-map`: **MPL-2.0** (Mozilla Public License 2.0)
 * `app/ker_aa_map_toggle`: **GPL-3.0-or-later** (GNU General Public License v3.0 or later)
+
+## 0.2.2 / Center 0.1.1
+
+Transient capture failure retains the displayed frame for up to 1.5 s while AA is foreground. Factory preset selects the native map slot; custom presets use panel coordinates, not calibrated KER Cluster geometry. Save waits for service acknowledgement and persists target. Legacy Toggle package unchanged. Real G02 rendering and capture stability still need verification.

@@ -9,9 +9,9 @@ const RECONNECT_MS = 2000;
 const RESET_CONFIRM_MS = 3000;
 
 const PRESETS = [
-    { name: '순정(1088x480)', rect: { x: 0, y: 0, w: 1088, h: 480 } },
-    { name: '와이드(960x420)', rect: { x: 480, y: 150, w: 960, h: 420 } },
-    { name: '컴팩트(640x320)', rect: { x: 640, y: 200, w: 640, h: 320 } }
+    { name: 'BMW 순정 슬롯', target: 'map', native: true, rect: { x: 0, y: 0, w: 1088, h: 480 } },
+    { name: '커스텀 와이드', target: 'panel', rect: { x: 480, y: 150, w: 960, h: 420 } },
+    { name: '커스텀 컴팩트', target: 'panel', rect: { x: 640, y: 200, w: 640, h: 320 } }
 ];
 
 function clamp(v, lo, hi) {
@@ -48,10 +48,11 @@ class AaMapControl extends EventEmitter {
         this._rect = { x: 0, y: 0, w: 1088, h: 480 };
         this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
         this._dirty = false;
+        this._target = 'map'; this._native = false; this._savePending = null; this._seq = 0;
 
         this._tab = 'rect';     // 'rect' | 'adjust'
         this._coarse = false;   // false=미세, true=크게
-        this._presetIdx = 1;    // 다음 프리셋: 와이드(960x420)
+        this._presetIdx = 0;    // 다음 프리셋: 와이드(960x420)
         this._resetArmAt = 0;
         this._note = '대기 중';
     }
@@ -112,7 +113,7 @@ class AaMapControl extends EventEmitter {
         sock.on('close', () => {
             if (this._sock !== sock) return;
             this._sock = null;
-            this._connected = false;
+            this._connected = false; this._savePending = null;
             this._note = '본체 연결 끊김 (재연결 대기)';
             this.emit('change');
             if (this._open && !this._reconnectTimer) {
@@ -145,7 +146,13 @@ class AaMapControl extends EventEmitter {
         if (typeof m.state === 'string') this._state = m.state;
         if (typeof m.enabled === 'boolean') this._enabled = m.enabled;
         if (typeof m.source === 'string') this._source = m.source;
+        if (this._savePending && m.regionResult && m.regionResult.id === this._savePending) {
+            this._savePending = null; this._dirty = !m.regionResult.ok;
+            this._note = m.regionResult.ok ? '설정 저장 완료' : '설정 저장 실패 · 다시 시도';
+        }
         if (!this._dirty) {
+            if (m.target === 'map' || m.target === 'panel') this._target = m.target;
+            if (typeof m.nativeSlot === 'boolean') this._native = m.nativeSlot;
             if (m.rect && typeof m.rect === 'object') this._rect = alignRect(m.rect);
             if (m.adjust && typeof m.adjust === 'object') {
                 this._adjust = {
@@ -161,7 +168,7 @@ class AaMapControl extends EventEmitter {
     _sendPreview(note) {
         this._dirty = true;
         this._note = note;
-        this._send({ cmd: 'preview_region', rect: this._rect, adjust: this._adjust });
+        this._send({ cmd: 'preview_region', target: this._target, rect: this._native ? null : this._rect, adjust: this._adjust });
         this.emit('change');
     }
 
@@ -169,6 +176,7 @@ class AaMapControl extends EventEmitter {
         if (!this._connected && idx !== 1 && idx !== 2) return;
         const now = Date.now();
         if (idx !== 11) this._resetArmAt = 0;
+        if (this._savePending && idx >= 3) return;
 
         if (idx === 0) {
             const cmd = this._enabled ? 'disable' : 'enable';
@@ -190,15 +198,17 @@ class AaMapControl extends EventEmitter {
             return;
         }
         if (idx === 3) {
-            if (this._send({ cmd: 'save_region', rect: this._rect, adjust: this._adjust })) {
-                this._dirty = false;
+            const id = String(Date.now()) + '-' + (++this._seq);
+            this._savePending = id;
+            if (this._send({ cmd: 'save_region', id: id, target: this._target, rect: this._native ? null : this._rect, adjust: this._adjust })) {
                 this._note = '설정 저장 요청';
-            }
+            } else this._savePending = null;
             this.emit('change');
             return;
         }
 
         if (this._tab === 'rect') {
+            this._native = false;
             const xyStep = this._coarse ? 20 : 2;
             const wStep = this._coarse ? 20 : 4;
             const hStep = this._coarse ? 20 : 2;
@@ -249,6 +259,7 @@ class AaMapControl extends EventEmitter {
         } else if (idx === 10) {
             const p = PRESETS[this._presetIdx % PRESETS.length];
             this._presetIdx = (this._presetIdx + 1) % PRESETS.length;
+            this._target = p.target; this._native = !!p.native;
             this._rect = alignRect(p.rect);
             this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
             this._sendPreview('프리셋 적용: ' + p.name);

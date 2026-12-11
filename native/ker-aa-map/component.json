@@ -1,7 +1,7 @@
 {
   "id": "ker-aa-map",
   "kind": "tool",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "title": "KER AA Map",
   "description": "Display Android Auto center-screen map on BMW MGU cluster. Defaults to OEM map slot (1088x480), configurable via theme region.json, user-region.json, or live ctl.sock. Based on Brusk-eng/carplay-map-cluster (MPL-2.0).",
   "mguHmi": [
