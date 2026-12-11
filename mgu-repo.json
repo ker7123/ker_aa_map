@@ -5,7 +5,7 @@
       "id": "ker-aa-map",
       "kind": "tool",
       "title": "KER AA Map",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "path": "native/ker-aa-map",
       "mguHmi": [
         "ID7"

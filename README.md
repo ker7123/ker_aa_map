@@ -137,3 +137,7 @@ ker_aa_map/
 ## 0.2.2 / Center 0.1.1
 
 Transient capture failure retains the displayed frame for up to 1.5 s while AA is foreground. Factory preset selects the native map slot; custom presets use panel coordinates, not calibrated KER Cluster geometry. Save waits for service acknowledgement and persists target. Legacy Toggle package unchanged. Real G02 rendering and capture stability still need verification.
+
+## 0.2.3 service
+
+Dedicated capture filenames (`ker_aa_map_cap.rgb/png`) to avoid racing old carplay-map; stable 504×304 transfer buffer, geometry-only updates, `drop(ref)` for target change and refused-layer recovery. Bounded short frame re-push to avoid renderer lingering, preview frames refreshed until preview timeout. Real G02 renderer compatibility and stability remain unverified. Do not run legacy carplay-map and KER AA Map at the same time: they can still contend for the renderer even with separate filenames. Center app 0.1.1 unchanged.
