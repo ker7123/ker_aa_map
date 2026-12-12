@@ -9,6 +9,7 @@ const RECONNECT_MS = 2000;
 const RESET_CONFIRM_MS = 3000;
 
 const PRESETS = [
+    { name: 'KER 계기판 지도 칸', target: 'panel', rect: { x: 551, y: 214, w: 504, h: 304 } },
     { name: 'BMW 순정 슬롯', target: 'map', native: true, rect: { x: 0, y: 0, w: 1088, h: 480 } },
     { name: '커스텀 와이드', target: 'panel', rect: { x: 480, y: 150, w: 960, h: 420 } },
     { name: '커스텀 컴팩트', target: 'panel', rect: { x: 640, y: 200, w: 640, h: 320 } }

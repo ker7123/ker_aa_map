@@ -141,3 +141,13 @@ Transient capture failure retains the displayed frame for up to 1.5 s while AA i
 ## 0.2.3 service
 
 Dedicated capture filenames (`ker_aa_map_cap.rgb/png`) to avoid racing old carplay-map; stable 504×304 transfer buffer, geometry-only updates, `drop(ref)` for target change and refused-layer recovery. Bounded short frame re-push to avoid renderer lingering, preview frames refreshed until preview timeout. Real G02 renderer compatibility and stability remain unverified. Do not run legacy carplay-map and KER AA Map at the same time: they can still contend for the renderer even with separate filenames. Center app 0.1.1 unchanged.
+
+## 0.3.0 service / Center 0.1.2 (2026-12-12)
+
+미러링 처리 순서를 차에서 깜빡임 없이 확인된 carplay-map 0.4.1 방식으로 되돌림: 캡처 → 처리 → 전송을 한 장씩 순서대로.
+- 제거: 캡처 사이 이전 프레임 재전송, 캡처가 1.5초 넘으면 숨김, 5초마다 센터 화면 전체 PNG 저장(프레임 정지 원인).
+- 미리보기: 마지막 캡처를 메모리에서 바로 사용 (파일 저장 없음). AA가 앞에 없을 때만, 60초 뒤 자동 종료.
+- 레이어는 한 번만 만들고 위치·크기는 `cr.set`으로 이동. 저장한 크기가 전송 버퍼와 다를 때만 기존 레이어를 `drop` 후 다시 만듦. 전송 버퍼 = 출력 크기 (최대 1088×480).
+- 기본값: KER 계기판 지도 칸 (`panel` 551,214, 504×304) — ker-cluster와 함께 차에서 확인된 위치. 센터 앱 프리셋 첫 번째도 이 칸.
+- 차에 예전에 저장한 `user-region.json`이 있으면 그것이 우선: 센터 앱에서 "초기화"를 누르면 새 기본값으로 돌아감.
+- 실차 미검증.

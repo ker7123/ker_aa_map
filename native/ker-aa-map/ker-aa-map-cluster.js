@@ -11,10 +11,8 @@ const path = require('path');
 const SIZES = { panel: [1920, 720], map: [1088, 480], hud: [800, 480] };
 const SOMEIP_NODE = '/usr/lib/someip.node';
 
-const SNAP_CACHE_PNG = '/tmp/ker_aa_map_snap.png';
-const SNAP_CACHE_META = '/tmp/ker_aa_map_snap.json';
-const SNAP_CACHE_INTERVAL_MS = 5000;
 const PREVIEW_TIMEOUT_MS = 60000;
+const MAX_OUT = { w: 1088, h: 480 };   // largest transfer buffer (the OEM map slot); bigger areas are scaled by the renderer
 
 /* ---------------------------------------------------------------- PNG decode (só p/ --infile .png) */
 function decodePNG(buf) {
@@ -127,74 +125,6 @@ function toRGBA(img) {
         out[di] = px[0]; out[di + 1] = px[1]; out[di + 2] = px[2]; out[di + 3] = 255;
     }
     return out;
-}
-
-/* ---------------------------------------------------------------- /tmp 스냅샷 캐시 (Atomic Write) */
-const snapCache = { lastWriteMs: 0, writing: false, lastSig: null };
-function quickImgSig(img) {
-    const d = img.data, step = Math.max(4, 4 * 1021);
-    let a = 0, b = 0;
-    for (let i = 0; i < d.length; i += step) {
-        a = (a + d[i] + d[i + 1] + d[i + 2]) | 0;
-        b = (b * 33 + d[i + 2]) | 0;
-    }
-    return img.width + 'x' + img.height + ':' + a + ':' + b;
-}
-function cacheSnapshotAtomic(img, log) {
-    if (!img || !img.data || !img.width || !img.height) return;
-    const now = Date.now();
-    if (snapCache.writing || (now - snapCache.lastWriteMs) < SNAP_CACHE_INTERVAL_MS) return;
-    const sig = quickImgSig(img);
-    if (sig === snapCache.lastSig && fs.existsSync(SNAP_CACHE_PNG)) {
-        snapCache.lastWriteMs = now;
-        return;
-    }
-    snapCache.writing = true;
-    snapCache.lastWriteMs = now;
-    try {
-        const png = encodePNG(toRGBA(img), img.width, img.height);
-        const tmpPng = SNAP_CACHE_PNG + '.tmp.' + process.pid;
-        const tmpMeta = SNAP_CACHE_META + '.tmp.' + process.pid;
-        const meta = JSON.stringify({
-            width: img.width,
-            height: img.height,
-            cachedAt: new Date(now).toISOString(),
-            pngPath: SNAP_CACHE_PNG
-        });
-        fs.writeFileSync(tmpPng, png);
-        fs.renameSync(tmpPng, SNAP_CACHE_PNG);
-        fs.writeFileSync(tmpMeta, meta, 'utf8');
-        fs.renameSync(tmpMeta, SNAP_CACHE_META);
-        snapCache.lastSig = sig;
-    } catch (e) {
-        try { fs.unlinkSync(SNAP_CACHE_PNG + '.tmp.' + process.pid); } catch (_) {}
-        try { fs.unlinkSync(SNAP_CACHE_META + '.tmp.' + process.pid); } catch (_) {}
-        if (log) log('snap-cache write failed: ' + (e && e.message || e));
-    } finally {
-        snapCache.writing = false;
-    }
-}
-function loadCachedSnapshot() {
-    try {
-        if (!fs.existsSync(SNAP_CACHE_PNG)) return null;
-        const buf = fs.readFileSync(SNAP_CACHE_PNG);
-        const img = decodePNG(buf);
-        let meta = null;
-        try {
-            if (fs.existsSync(SNAP_CACHE_META)) {
-                meta = JSON.parse(fs.readFileSync(SNAP_CACHE_META, 'utf8'));
-            }
-        } catch (_) {}
-        return {
-            img: img,
-            pngPath: SNAP_CACHE_PNG,
-            width: img.width,
-            height: img.height,
-            cachedAt: (meta && meta.cachedAt) || null
-        };
-    } catch (_) {
-        return null;
-    }
 }
 
 /* ---------------------------------------------------------------- detector de formato */
@@ -643,634 +573,288 @@ function runOffline(a, outW, outH) {
     log('offline: gravado ' + outW + 'x' + outH + ' -> ' + (a.save || 'preview.png'));
 }
 
+/* ---------------------------------------------------------------- main
+ * 0.3.0: back to carplay-map 0.4.1's loop, which was confirmed on the car without flicker:
+ * one capture -> process -> send, then the next (setTimeout chain). Nothing else pushes frames.
+ *   - no re-push of an older frame between captures, no hide after a slow capture
+ *     (a capture error hides only when --hold-last is off, exactly as 0.4.1 did)
+ *   - no periodic full-screen PNG encode: the preview uses the last capture kept in memory
+ *   - one layer, created once; a new position/size is cr.set on it. The transfer buffer is only
+ *     re-created (old one dropped first) when a saved size needs a different buffer.
+ */
 function main() {
-    const { resolveRegion, applyAdjust, alignRect, calcTransferSize, saveUserRegion, USER_REGION_PATH } = require('./region-loader');
+    const { resolveRegion, applyAdjust, alignRect, saveUserRegion, USER_REGION_PATH } = require('./region-loader');
     const rawArgv = process.argv.slice(2);
     let a = resolveRegion(parseArgs(rawArgv), rawArgv);
-
     a.fps = Math.min(10, Math.max(0.2, a.fps));
-    const MIN_FRAME_INTERVAL_MS = Math.max(100, Math.round(1000 / a.fps));
-    const JITTER_TOLERANCE_MS = 5;
-    a.interval = MIN_FRAME_INTERVAL_MS;
+    a.interval = Math.round(1000 / a.fps);
     a.fmtInterval = 350;
 
-    let dstW = a.rect ? a.rect.w : SIZES[a.target][0];
-    let dstH = a.rect ? a.rect.h : SIZES[a.target][1];
-    let posX = a.rect ? a.rect.x : 0;
-    let posY = a.rect ? a.rect.y : 0;
-
-    if (a.infile) {
-        const offOut = calcTransferSize(applyAdjust(a.crop, a.adjust), { w: dstW, h: dstH });
-        runOffline(a, offOut.w, offOut.h);
-        return;
+    function dstRect() {
+        return a.rect ? { x: a.rect.x, y: a.rect.y, w: a.rect.w, h: a.rect.h }
+            : { x: 0, y: 0, w: SIZES[a.target][0], h: SIZES[a.target][1] };
+    }
+    // transfer buffer: the destination size, at most the OEM slot, width a multiple of 4 (cluster-render rule)
+    function outSize(d) {
+        const k = Math.min(1, MAX_OUT.w / d.w, MAX_OUT.h / d.h);
+        return { w: Math.max(4, ((d.w * k) >> 2) << 2), h: Math.max(2, ((d.h * k) >> 1) << 1) };
     }
 
+    if (a.infile) { const o = outSize(dstRect()); runOffline(a, o.w, o.h); return; }
     if (a.calibrate) {
         grab(a, (err, img) => {
             if (err) { console.error('captura falhou: ' + (err.message || err)); process.exit(1); }
             const d = detectDashboard(img, a.fmt);
-            log('CALIBRAÇÃO ' + img.width + 'x' + img.height + ': satMeio=' + d.satMap.toFixed(1) +
-                '% navBlue=' + (100 * d.navBlue).toFixed(1) + '% células=' + d.cells + '/' + d.ncells +
-                (d.widget ? ' WIDGET' : '') + (d.blueMap ? ' blueMap' : ''));
-            log('limiares: map Dashboard only (reject weather/widgets)  ->  ' +
-                (d.dashboard ? 'MAP (would mirror)' : 'NOT-map (hold/hide)'));
-            if (a.save) { try { fs.writeFileSync(a.save, encodePNG(toRGBA(img), img.width, img.height)); log('frame salvo em ' + a.save); } catch (e) { log('save falhou: ' + e.message); } }
+            log('CALIBRAÇÃO ' + img.width + 'x' + img.height + ': satMeio=' + d.satMap.toFixed(1) + '% células=' + d.cells + '/' + d.ncells +
+                ' -> ' + (d.dashboard ? 'MAP' : 'NOT-map'));
+            if (a.save) { try { fs.writeFileSync(a.save, encodePNG(toRGBA(img), img.width, img.height)); } catch (e) { log('save falhou: ' + e.message); } }
             process.exit(0);
         });
         return;
     }
 
-    var ClusterRender;
-    (function loadClusterRenderClient() {
-        var candidates = [
-            path.join(__dirname, 'cluster_render_client.js'),
-            '/var/opt/cluster-render/current/cluster_render_client.js'
-        ];
-        var lastErr = null;
-        for (var i = 0; i < candidates.length; i++) {
-            try {
-                if (!fs.existsSync(candidates[i])) continue;
-                var mod = require(candidates[i]);
-                if (!mod || typeof mod.ClusterRender !== 'function') {
-                    lastErr = new Error(candidates[i] + ' has no ClusterRender export');
-                    continue;
-                }
-                ClusterRender = mod.ClusterRender;
-                log('cluster_render_client: ' + candidates[i]);
-                return;
-            } catch (e) { lastErr = e; }
-        }
-        throw new Error('cluster_render_client.js not found (install cluster-render from MGU Store). Last: ' +
-            (lastErr && lastErr.message || lastErr));
-    })();
+    let ClusterRender = null, lastErr = null;
+    [path.join(__dirname, 'cluster_render_client.js'), '/var/opt/cluster-render/current/cluster_render_client.js'].some((c) => {
+        try {
+            if (!fs.existsSync(c)) return false;
+            const mod = require(c);
+            if (mod && typeof mod.ClusterRender === 'function') { ClusterRender = mod.ClusterRender; log('cluster_render_client: ' + c); return true; }
+        } catch (e) { lastErr = e; }
+        return false;
+    });
+    if (!ClusterRender) throw new Error('cluster_render_client.js not found (install cluster-render from MGU Store). ' + (lastErr ? lastErr.message : ''));
     try {
         if (fs.existsSync('/var/opt/waze-on-cluster/current')) {
-            console.error('RECUSADO: waze-on-cluster esta instalado. Este espelho e outro app e disputa o mesmo slot do mapa.');
-            console.error('Desinstale waze-on-cluster (Store) antes de usar ker-aa-map.');
+            console.error('RECUSADO: waze-on-cluster esta instalado. Desinstale antes de usar ker-aa-map.');
             process.exit(1);
         }
     } catch (e) {}
 
+    let hub = null, resizeWanted = false;
     const cr = new ClusterRender('ker_aa_map', a.socket);
+    let ref = 0, layer = null, shownState = null, retryLayerAt = 0, atlasBuf = null, frames = 0;
     cr.on('ready', () => log('cluster-render ready: backend ' + cr.backend + ', targets ' + cr.targets));
     cr.on('disconnected', () => { shownState = null; log('desconectado do cluster-render'); });
-    cr.on('layer', (ref, st, why) => log('layer ' + st + (why ? ': ' + why : '')));
+    cr.on('layer', (r, st, why) => log('layer ' + st + (why ? ': ' + why : '')));
     cr.on('target', (t, st, h, why) => log('target ' + t + ' ' + st + (h && h !== 'none' ? ' (holder ' + h + ')' : '') + (why ? ': ' + why : '')));
     cr.on('budget', (c, m, why) => log('budget ' + c + '/' + m + ' KB/s' + (why ? ': ' + why : '')));
     cr.on('refused', (op, failedRef, why) => {
         log('RECUSADO ' + op + (why ? ': ' + why : ''));
-        if (failedRef !== ref || !(op === 'layer' || /no such layer/i.test(String(why)))) return;
-        releaseLayer(); retryLayerAt = Date.now() + 2000;
+        if (ref && failedRef === ref && (op === 'layer' || /no such layer/i.test(String(why)))) { releaseLayer(); retryLayerAt = Date.now() + 3000; }
     });
 
-    function createLayer(x, y, w, h, srcW, srcH) {
-        return a.mode === 'video'
-            ? cr.video({ target: a.target, x: x, y: y, w: w, h: h, vw: srcW, vh: srcH, fps: Math.max(1, Math.round(a.fps)), visible: false, contend: a.contend })
-            : cr.image({ target: a.target, x: x, y: y, w: w, h: h, iw: srcW, ih: srcH, visible: false, contend: a.contend, sampling: 'bilinear' });
-    }
-
-    const initCrop = applyAdjust(a.crop, a.adjust);
-    // Stable, bounded video buffer: change crop/destination without reallocating pixel memory.
-    const initOut = { w: 504, h: 304 };
-    let srcW = initOut.w, srcH = initOut.h;
-    let layerDstW = dstW, layerDstH = dstH;
-    let layerSrcW = srcW, layerSrcH = srcH;
-
-    let ref = createLayer(posX, posY, dstW, dstH, srcW, srcH), retryLayerAt = 0;
-    if (!ref) { log(a.mode + ' layer refused locally; will retry'); retryLayerAt = Date.now() + 2000; }
-    log('alvo ' + a.target + ' dst=' + dstW + 'x' + dstH + ' out=' + srcW + 'x' + srcH + ' (' + a.mode + '), crop-free ' + [a.crop.x, a.crop.y, a.crop.w, a.crop.h].join(',') +
-        ', crop-nav ' + [a.cropNav.x, a.cropNav.y, a.cropNav.w, a.cropNav.h].join(',') +
-        ', fit ' + a.fit + '/' + a.scale + ', captura ' + a.capture + '(' + a.order + '), ' + a.fps + ' fps, gate ' + (a.gate ? 'on' : 'OFF') + (a.requireGuidance ? ' (só navegando)' : '') +
-        ', formato ' + (a.requireFormat ? 'Dashboard (meio>=' + a.fmt.tMap + '% células<=' + a.fmt.tCells + ')' : 'OFF') +
-        ', hold-last ' + (a.holdLast ? 'on' : 'OFF'));
-    // Connect after local state has been initialized.
-
-    const ctlState = { masterEnabled: true };
-    const previewState = {
-        active: false,
-        expiresAt: 0,
-        timer: null,
-        snapshot: null,
-        overlay: {
-            bgSnapshotPath: SNAP_CACHE_PNG,
-            cropBox: null,
-            dstRect: null,
-            adjust: null
-        }
-    };
-
-    let hub = null;
-    let hold = { has: false, kind: null, buf: null, holding: false, fromMap: false };
-    let cropMode = null;
-    let shownState = null;
-    let atlasBuf = null, holdSavedAt = 0, lastFrameAt = 0;
-    const CAPTURE_GRACE_MS = 1500;
-    let regionResult = null, regionGeneration = 0, layerTarget = a.target;
-    let layerX = posX, layerY = posY, lastKeepAt = 0, previewBuffer = null, previewKind = null;
     function releaseLayer() {
-        const old = ref; ref = 0; shownState = null; lastFrameAt = 0; hold.has = false; hold.buf = null; previewBuffer = null;
+        const old = ref;
+        ref = 0; layer = null; shownState = null; atlasBuf = null; hold.has = false; hold.buf = null;
         if (!old) return;
-        // cluster-render client exposes drop(ref); hiding is not freeing pixel memory.
+        // hiding does not free the renderer's pixel memory; drop does
         if (typeof cr.drop === 'function') cr.drop(old);
         else if (typeof cr.remove === 'function') cr.remove(old);
         else if (typeof cr.destroy === 'function') cr.destroy(old);
-        else { log('No layer drop API; reconnect required'); cr.close(); throw new Error('unsupported renderer layer release'); }
     }
-
-    function activeCrop() {
-        return applyAdjust((gate.guidance === true) ? a.cropNav : a.crop, a.adjust);
+    // The layer for the current target/rect. Same buffer size: move/scale it in place. Otherwise drop and create.
+    function ensureLayer(allowResize) {
+        const d = dstRect(), o = outSize(d);
+        if (ref && layer.target !== a.target) releaseLayer();
+        if (ref && allowResize && (layer.out.w !== o.w || layer.out.h !== o.h)) releaseLayer();
+        if (!ref) {
+            if (Date.now() < retryLayerAt || cr.ready === false) return false;
+            ref = a.mode === 'video'
+                ? cr.video({ target: a.target, x: d.x, y: d.y, w: d.w, h: d.h, vw: o.w, vh: o.h, fps: Math.max(1, Math.round(a.fps)), visible: false, contend: a.contend })
+                : cr.image({ target: a.target, x: d.x, y: d.y, w: d.w, h: d.h, iw: o.w, ih: o.h, visible: false, contend: a.contend, sampling: 'bilinear' });
+            if (!ref) { retryLayerAt = Date.now() + 3000; log('layer refused locally; retry in 3 s'); return false; }
+            layer = { target: a.target, dst: d, out: o };
+            shownState = false;
+            log('>> layer ' + a.target + ' dst ' + [d.x, d.y, d.w, d.h].join(',') + ' out ' + o.w + 'x' + o.h + ' (' + a.mode + ')');
+            return true;
+        }
+        const L = layer.dst;
+        if (L.x !== d.x || L.y !== d.y || L.w !== d.w || L.h !== d.h) { cr.set(ref, { x: d.x, y: d.y, w: d.w, h: d.h }); layer.dst = d; }
+        return true;
     }
-
-    function computeOverlaySpec(cropOverride, adjustOverride) {
-        const adj = adjustOverride || a.adjust || { zoom: 1.0, panX: 0, panY: 0 };
-        const baseCrop = (gate.guidance === true) ? a.cropNav : a.crop;
-        const crop = cropOverride || applyAdjust(baseCrop, adj);
-        const dst = a.rect || { x: posX, y: posY, w: dstW, h: dstH };
-        const snapW = (previewState.snapshot && previewState.snapshot.width) || a.capW || 1920;
-        const snapH = (previewState.snapshot && previewState.snapshot.height) || a.capH || 720;
-        return {
-            bgSnapshotPath: SNAP_CACHE_PNG,
-            snapshotSize: { w: snapW, h: snapH },
-            cropBox: {
-                x: crop.x,
-                y: crop.y,
-                w: crop.w,
-                h: crop.h,
-                normX: +(crop.x / Math.max(1, snapW)).toFixed(4),
-                normY: +(crop.y / Math.max(1, snapH)).toFixed(4),
-                normW: +(crop.w / Math.max(1, snapW)).toFixed(4),
-                normH: +(crop.h / Math.max(1, snapH)).toFixed(4)
-            },
-            dstRect: { x: dst.x, y: dst.y, w: dst.w, h: dst.h },
-            adjust: { zoom: adj.zoom, panX: adj.panX, panY: adj.panY }
-        };
-    }
-
     function apply(want) {
         if (!ref) return;
         if (want && shownState !== true) { cr.set(ref, { visible: true }); shownState = true; }
         else if (!want && shownState !== false) { cr.set(ref, { visible: false }); shownState = false; }
     }
-
-    function renderSnapshotToCluster(snapImg, crop) {
-        if (!snapImg) return;
-        syncLayerSize(crop);
-        if (!ref || cr.ready === false) return;
+    function activeCrop() { return applyAdjust(gate.guidance === true ? a.cropNav : a.crop, a.adjust); }
+    // one picture into the layer (live capture or preview); returns false when nothing was sent
+    function send(img) {
+        if (!ensureLayer(false) || !ref) return false;
+        const o = layer.out, crop = activeCrop();
+        const pre = a.scale === 'area' ? areaPrep(img, crop, o.w, o.h) : { img: img, crop: crop };
         const sc = a.scale === 'area' ? 'nearest' : a.scale;
         if (a.mode === 'video') {
-            const atlas = processToYUV(snapImg, { outW: srcW, outH: srcH, crop: crop, fit: a.fit, scale: sc, atlas: atlasBuf });
+            const atlas = processToYUV(pre.img, { outW: o.w, outH: o.h, crop: pre.crop, fit: a.fit, scale: sc, atlas: atlasBuf && atlasBuf.length ? atlasBuf : null });
             atlasBuf = atlas;
-            if (cr.frame(ref, atlas, ++frames) === false) return;
-            previewBuffer = Buffer.from(atlas); previewKind = 'video';
-            apply(true);
+            if (cr.frame(ref, atlas, frames++) === false) return false;
+            saveHold('video', atlas);
         } else {
-            const o = processImage(snapImg, { outW: srcW, outH: srcH, crop: crop, fit: a.fit, scale: sc });
-            if (cr.pixels(ref, null, o.rgba) === false) return;
-            previewBuffer = Buffer.from(o.rgba); previewKind = 'image';
-            frames++; apply(true);
+            const out = processImage(pre.img, { outW: o.w, outH: o.h, crop: pre.crop, fit: a.fit, scale: sc });
+            if (cr.pixels(ref, null, out.rgba) === false) return false;
+            frames++;
+            saveHold('image', out.rgba);
         }
+        apply(true);
+        return true;
     }
 
-    function exitPreviewMode(reason) {
-        if (!previewState.active) return;
-        previewState.active = false;
-        previewState.expiresAt = 0;
-        if (previewState.timer) {
-            clearTimeout(previewState.timer);
-            previewState.timer = null;
-        }
-        previewState.snapshot = null; previewBuffer = null;
-        previewState.overlay = {
-            bgSnapshotPath: SNAP_CACHE_PNG,
-            cropBox: null,
-            dstRect: null,
-            adjust: null
-        };
-        log('>> preview mode exited (' + (reason || 'manual') + ')');
-        if (hub) hub.status();
-    }
-
-    function enterPreviewMode(reqOverlay) {
-        const cached = loadCachedSnapshot();
-        if (!cached || !cached.img) {
-            log('>> preview requested, but no cached snapshot in ' + SNAP_CACHE_PNG);
-            previewState.active = false;
-            return { ok: false, error: 'no_snapshot_cache' };
-        }
-        previewState.active = true;
-        previewState.snapshot = cached;
-        previewState.expiresAt = Date.now() + PREVIEW_TIMEOUT_MS;
-        if (previewState.timer) clearTimeout(previewState.timer);
-        previewState.timer = setTimeout(() => {
-            exitPreviewMode('timeout_60s');
-        }, PREVIEW_TIMEOUT_MS);
-
-        if (reqOverlay && (reqOverlay.rect || reqOverlay.adjust)) {
-            updateRegionLive(reqOverlay.rect, reqOverlay.adjust, true);
-        } else {
-            previewState.overlay = computeOverlaySpec();
-        }
-        renderSnapshotToCluster(cached.img, activeCrop());
-        log('>> preview mode ON (60s timeout, snapshot=' + cached.width + 'x' + cached.height + ')');
-        return { ok: true, snapshot: { width: cached.width, height: cached.height, cachedAt: cached.cachedAt } };
-    }
-
-    function onFrontScreenChange(front, o) {
-        log('>> screenOwner=' + o + ' -> ' + (front ? 'AA/CarPlay front' : (a.holdLast && hold.has ? 'hold last map' : 'hide')));
-        if (front && previewState.active) {
-            exitPreviewMode('returned_to_projected_screen');
-        }
-        if (hub) hub.status();
-    }
-
-    const gate = a.gate ? (a.aaGate ? startAaGate : startGate)(a.gateInitial !== 'menu', log, onFrontScreenChange) : { front: true, guidance: null, ok: false };
-    const aaObs = a.aaObserve ? startAaGate(true, log, (front, o) => {
-        log('>> AA observe: front=' + front + ' (' + o + ')');
-        if (front && previewState.active) {
-            exitPreviewMode('aa_active');
-        }
-    }) : null;
-    let fmtState = null;
-
-    function ctlStatus() {
-        const fmtOk = !a.requireFormat || fmtState === true;
-        const live = ctlState.masterEnabled && gate.front && (!a.requireGuidance || gate.guidance !== false) && fmtOk;
-        const holding = !!(a.holdLast && hold.has && hold.fromMap && ctlState.masterEnabled && !live && !previewState.active);
-        const remainingSec = previewState.active ? Math.max(0, Math.ceil((previewState.expiresAt - Date.now()) / 1000)) : 0;
-        return {
-            ev: 'status',
-            state: !ctlState.masterEnabled ? 'off' : (previewState.active ? 'preview' : (hold.holding && shownState ? 'holding' : (live && streamingActive && shownState ? 'on' : 'standby'))),
-            mode: previewState.active ? 'preview' : 'mirror',
-            note: 'Dashboard map only; weather/widgets hold last map',
-            enabled: ctlState.masterEnabled,
-            carplay: !!gate.front,
-            guidance: gate.guidance,
-            format: fmtState,
-            holding: holding,
-            preview: {
-                active: previewState.active,
-                timeoutSec: 60,
-                remainingSec: remainingSec,
-                hasSnapshot: fs.existsSync(SNAP_CACHE_PNG),
-                overlay: previewState.active ? previewState.overlay : computeOverlaySpec()
-            },
-            rect: a.rect || { x: posX, y: posY, w: dstW, h: dstH },
-            out: { w: srcW, h: srcH },
-            adjust: a.adjust || { zoom: 1.0, panX: 0, panY: 0 },
-            source: a.regionSource, target: a.target, nativeSlot: a.rect === null, regionResult: regionResult
-        };
-    }
-
-    let debounceTimer = null;
-
-    function syncLayerSize(crop) {
-        if (ref && a.target !== layerTarget) { releaseLayer(); retryLayerAt = Date.now() + 250; }
-        if (!ref) {
-            if (Date.now() < retryLayerAt || cr.ready === false) return false;
-            ref = createLayer(posX, posY, dstW, dstH, srcW, srcH);
-            if (!ref) { retryLayerAt = Date.now() + 2000; return false; }
-            layerTarget = a.target; layerDstW = dstW; layerDstH = dstH; layerX = posX; layerY = posY;
-            shownState = null; atlasBuf = null; holdSavedAt = 0;
-            log('>> layer created: ' + a.target + ' dst=' + dstW + 'x' + dstH + ' out=' + srcW + 'x' + srcH);
-            return true;
-        }
-        if (layerDstW !== dstW || layerDstH !== dstH || layerX !== posX || layerY !== posY) {
-            cr.set(ref, { x: posX, y: posY, w: dstW, h: dstH });
-            layerDstW=dstW; layerDstH=dstH; layerX=posX; layerY=posY;
-            return true;
-        }
-        return false;
-    }
-
-    function updateRegionLive(newRect, newAdjust, immediate, target) {
-        regionGeneration++;
-        if (target === 'map' || target === 'panel') a.target = target;
-        if (newRect === null && target) { a.rect = null; posX = 0; posY = 0; dstW = SIZES[a.target][0]; dstH = SIZES[a.target][1]; }
-        if (newRect) {
-            const aligned = alignRect(newRect);
-            if (aligned) {
-                a.rect = aligned;
-                posX = aligned.x; posY = aligned.y;
-                dstW = aligned.w; dstH = aligned.h;
-            }
-        }
-        if (newAdjust) {
-            a.adjust = {
-                zoom: Math.max(0.5, Math.min(4.0, +newAdjust.zoom || 1.0)),
-                panX: +newAdjust.panX || 0,
-                panY: +newAdjust.panY || 0
-            };
-        }
-        if (previewState.active) {
-            previewState.overlay = computeOverlaySpec(activeCrop(), a.adjust);
-        }
-        const applyNow = () => {
-            log('>> live preview: rect=' + JSON.stringify(a.rect) + ' adjust=' + JSON.stringify(a.adjust));
-            try {
-                const crop = activeCrop();
-                if (previewState.active && previewState.snapshot && previewState.snapshot.img) {
-                    renderSnapshotToCluster(previewState.snapshot.img, crop);
-                } else {
-                    syncLayerSize(crop);
-                }
-            } catch (e) {
-                log('live preview set failed: ' + e.message);
-            }
-        };
-        if (debounceTimer) clearTimeout(debounceTimer);
-        if (immediate) applyNow();
-        else debounceTimer = setTimeout(applyNow, 180);
-    }
-
-    hub = a.control ? startControl(a.ctlSock, ctlStatus, (m, sock) => {
-        const cmd = (m && m.cmd) || '';
-        if (cmd === 'enable') {
-            ctlState.masterEnabled = true;
-            log('>> control: enable');
-        } else if (cmd === 'disable') {
-            ctlState.masterEnabled = false;
-            exitPreviewMode('disabled');
-            hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
-            log('>> control: disable');
-        } else if (cmd === 'preview_enter' || cmd === 'enter_preview' || cmd === 'preview_start') {
-            enterPreviewMode(m);
-        } else if (cmd === 'preview_exit' || cmd === 'exit_preview' || cmd === 'preview_stop') {
-            exitPreviewMode('cmd_exit');
-        } else if (cmd === 'preview_region') {
-            if (!gate.front && !previewState.active && fs.existsSync(SNAP_CACHE_PNG)) {
-                const cached = loadCachedSnapshot();
-                if (cached && cached.img) {
-                    previewState.active = true;
-                    previewState.snapshot = cached;
-                    previewState.expiresAt = Date.now() + PREVIEW_TIMEOUT_MS;
-                    if (previewState.timer) clearTimeout(previewState.timer);
-                    previewState.timer = setTimeout(() => exitPreviewMode('timeout_60s'), PREVIEW_TIMEOUT_MS);
-                }
-            }
-            updateRegionLive(m.rect, m.adjust, false, m.target);
-        } else if (cmd === 'save_region') {
-            if (m.rect !== undefined || m.adjust || m.target) updateRegionLive(m.rect, m.adjust, true, m.target);
-            exitPreviewMode('saved');
-            const saveCfg = { target: a.target, rect: a.rect, adjust: a.adjust };
-            const ok = saveUserRegion(saveCfg, a.userRegionPath);
-            regionResult = { id: m.id || null, ok: ok };
-            if (ok) {
-                a.regionSource = 'user:' + USER_REGION_PATH;
-                log('>> control: saved user region to ' + USER_REGION_PATH);
-            } else {
-                log('>> control: failed to save user region');
-            }
-        } else if (cmd === 'reset_region') {
-            try {
-                const userPath = a.userRegionPath || USER_REGION_PATH;
-                if (fs.existsSync(userPath)) fs.unlinkSync(userPath);
-            } catch (e) {}
-            exitPreviewMode('reset');
-            a = resolveRegion(parseArgs(rawArgv), rawArgv);
-            a.fps = Math.min(10, Math.max(0.2, a.fps));
-            dstW = a.rect ? a.rect.w : SIZES[a.target][0];
-            dstH = a.rect ? a.rect.h : SIZES[a.target][1];
-            posX = a.rect ? a.rect.x : 0;
-            posY = a.rect ? a.rect.y : 0;
-            updateRegionLive(a.rect, a.adjust, true);
-            log('>> control: reset region to defaults/theme');
-        } else if (cmd === 'get_config' || cmd === 'get_snapshot') {
-            try { sock.write(JSON.stringify(ctlStatus()) + '\n'); } catch (e) {}
-        }
-    }, log) : null;
-
-    /* ---- 10fps 상한 + Drop-Frame + 5초 [perf] 로거 ---- */
-    function nowMs() {
-        const hr = process.hrtime();
-        return hr[0] * 1000 + hr[1] / 1e6;
-    }
-
-    const PERF_LOG_INTERVAL_MS = 5000;
-    const perf = { windowStartMs: nowMs(), sent: 0, dropped: 0, totalSendMs: 0 };
-    function resetPerf(now) {
-        perf.windowStartMs = now || nowMs();
-        perf.sent = 0;
-        perf.dropped = 0;
-        perf.totalSendMs = 0;
-    }
-
-    let stopped = false, frames = 0;
-    let inFlight = false;
-    let lastAttemptMs = 0;
-    let streamingActive = false;
-    let loopTimer = null;
-
-    const perfTimer = setInterval(() => {
-        if (!streamingActive) {
-            resetPerf();
-            return;
-        }
-        const now = nowMs();
-        const elapsedSec = Math.max(0.001, (now - perf.windowStartMs) / 1000);
-        const fps = (perf.sent / elapsedSec).toFixed(1);
-        const avgSend = perf.sent > 0 ? (perf.totalSendMs / perf.sent).toFixed(1) : '0.0';
-        log('[perf] fps=' + fps + ' avgSend=' + avgSend + 'ms dropped=' + perf.dropped + ' out=' + srcW + 'x' + srcH + ' dst=' + dstW + 'x' + dstH);
-        resetPerf(now);
-    }, PERF_LOG_INTERVAL_MS);
-
-    function pushHeld() {
-        if (!ref || cr.ready === false || !hold.has || !hold.buf || !hold.fromMap) return;
-        if (Date.now() - lastKeepAt < 200) return;
-        lastKeepAt = Date.now();
-        try {
-            if (hold.kind === 'video') { if (cr.frame(ref, hold.buf, ++frames) === false) return; }
-            else { if (cr.pixels(ref, null, hold.buf) === false) return; }
-            apply(true);
-        } catch (e) { log('hold re-push failed: ' + e.message); }
-    }
+    /* hold-last (off in the service unit, as in 0.4.1) */
+    const hold = { has: false, kind: null, buf: null, holding: false };
     function saveHold(kind, buf) {
-        hold.has = true; hold.kind = kind; hold.fromMap = true;
-        const now = Date.now();
-        lastFrameAt = now;
-        if (!hold.buf || hold.buf.length !== buf.length) { hold.buf = Buffer.alloc(buf.length); holdSavedAt = 0; }
-        if (!holdSavedAt || now - holdSavedAt >= 250) { buf.copy(hold.buf); holdSavedAt = now; }
+        if (!a.holdLast) return;
+        hold.has = true; hold.kind = kind;
+        if (!hold.buf || hold.buf.length !== buf.length) hold.buf = Buffer.alloc(buf.length);
+        buf.copy(hold.buf);
     }
     function keepOrHide(why) {
-        if (a.holdLast && hold.has && hold.fromMap && ctlState.masterEnabled) {
-            if (!hold.holding) {
-                hold.holding = true;
-                log('>> hold last map (' + why + ')');
-                if (hub) hub.status();
-            }
-            pushHeld();
-            return true;
+        if (a.holdLast && hold.has && ctl.enabled && ref) {
+            if (!hold.holding) { hold.holding = true; log('>> hold last map (' + why + ')'); if (hub) hub.status(); }
+            return true;   // the layer keeps showing its last frame; nothing is re-sent
         }
         hold.holding = false;
         apply(false);
         return false;
     }
 
-    const endOnce = () => {
-        stopped = true;
-        if (previewState.timer) clearTimeout(previewState.timer);
-        clearInterval(perfTimer);
-        if (loopTimer) clearInterval(loopTimer);
-        cr.close();
-        process.exit(0);
-    };
-
-    function step() {
-        if (stopped) return;
-        if (!ctlState.masterEnabled) {
-            streamingActive = false; lastFrameAt = 0;
-            hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
-            apply(false);
-            return;
+    /* preview: the last live capture (kept in memory, never encoded to a file) */
+    let lastImg = null;
+    const preview = { active: false, until: 0, img: null, dirty: false };
+    function previewStart() {
+        preview.active = true; preview.until = Date.now() + PREVIEW_TIMEOUT_MS; preview.dirty = true;
+        if (!preview.img) preview.img = lastImg;
+        if (!preview.img) {
+            grab(a, (err, img) => { if (!err && preview.active) { preview.img = img; preview.dirty = true; } });
         }
-
-        // 프리뷰 모드 활성 중에는 스냅샷 프리뷰를 유지하고 라이브 캡처는 대기
-        if (previewState.active) {
-            streamingActive = false;
-            if (Date.now() >= previewState.expiresAt) {
-                exitPreviewMode('timeout_60s'); apply(false); return;
-            }
-            if (!ref || !previewBuffer) renderSnapshotToCluster(previewState.snapshot && previewState.snapshot.img, activeCrop());
-            if (ref && previewBuffer && Date.now()-lastKeepAt >= 200 && cr.ready !== false) {
-                lastKeepAt = Date.now();
-                if (previewKind === 'video') { if (cr.frame(ref, previewBuffer, ++frames) !== false) apply(true); }
-                else { if (cr.pixels(ref, null, previewBuffer) !== false) apply(true); }
-            }
-            return;
-        }
-
-        const base = gate.front && (!a.requireGuidance || gate.guidance !== false);
-        if (!base) {
-            streamingActive = false; lastFrameAt = 0;
-            keepOrHide(gate.front ? 'guidance' : 'CarPlay not front');
-            if (!inFlight && a.snapUsb && Date.now() - snap.last >= a.snapUsb * 1000) {
-                inFlight = true;
-                grab(a, (e2, img2) => {
-                    inFlight = false;
-                    if (!e2) snapUsb(a, img2, 'hidden');
-                });
-            }
-            return;
-        }
-
-        if (lastFrameAt && Date.now() - lastFrameAt > CAPTURE_GRACE_MS && shownState) { apply(false); hold.holding = false; streamingActive = false; }
-        else if (lastFrameAt && shownState && Date.now()-lastFrameAt > 200) pushHeld();
-        syncLayerSize(activeCrop());
-        if (!ref || cr.ready === false) return;
-        const startMs = nowMs();
-        if (inFlight || (lastAttemptMs > 0 && (startMs - lastAttemptMs) < (MIN_FRAME_INTERVAL_MS - JITTER_TOLERANCE_MS))) {
-            if (streamingActive) perf.dropped += 1;
-            return;
-        }
-
-        inFlight = true;
-        lastAttemptMs = startMs;
-
-        const captureGeneration = regionGeneration;
-        grab(a, (err, img) => {
-            try {
-                if (stopped || !ctlState.masterEnabled || !gate.front || previewState.active || captureGeneration !== regionGeneration) return;
-                if (err) {
-                    streamingActive = false;
-                    log('captura falhou: ' + (err.message || err));
-                    hold.holding = !!(shownState && lastFrameAt && Date.now() - lastFrameAt <= CAPTURE_GRACE_MS);
-                    if (!hold.holding) apply(false); else pushHeld();
-                    if (a.once) return endOnce();
-                    return;
-                }
-
-                // AA 활성 중 주기적 /tmp 스냅샷 캐싱 (Atomic Write)
-                const aaActive = !!(aaObs && aaObs.front) || (a.aaGate && !!gate.front);
-                if (aaActive) {
-                    cacheSnapshotAtomic(img, log);
-                }
-
-                snapUsb(a, img, 'shown' + (aaObs ? '_aa' + (aaObs.front ? 1 : 0) + (aaObs.ok ? '' : 'x') : ''));
-                if (a.requireFormat) {
-                    const d = detectDashboard(img, a.fmt);
-                    if (d.dashboard !== fmtState) {
-                        fmtState = d.dashboard;
-                        const label = d.dashboard
-                            ? (d.blueMap && !d.classic ? 'map-blue' : 'Dashboard')
-                            : (d.widget ? 'widget/weather' : 'outro');
-                        log('>> formato ' + label + ' (meio ' + d.satMap.toFixed(1) + '% navBlue ' +
-                            (100 * d.navBlue).toFixed(1) + '% / células ' + d.cells + '/' + d.ncells + ') -> ' +
-                            (d.dashboard ? 'live map' : (a.holdLast && hold.has && hold.fromMap ? 'hold last map' : 'hide')));
-                        if (hub) hub.status();
-                    }
-                    if (!d.dashboard) {
-                        streamingActive = false;
-                        if (d.widget) {
-                            if (!(a.holdLast && hold.has && hold.fromMap)) {
-                                hold.has = false; hold.buf = null; hold.holding = false; hold.fromMap = false;
-                                apply(false);
-                                log('>> hide cluster (weather/widget)');
-                            } else {
-                                keepOrHide('widget/weather');
-                            }
-                        } else {
-                            keepOrHide('not Dashboard');
-                        }
-                        if (a.once) return endOnce();
-                        return;
-                    }
-                }
-
-                streamingActive = true;
-                hold.holding = false;
-                const crop = activeCrop();
-                syncLayerSize(crop);
-                if (!ref || cr.ready === false) return;
-
-                const mode = gate.guidance === true ? 'nav' : 'free';
-                if (mode !== cropMode) {
-                    cropMode = mode;
-                    log('>> crop ' + mode + ' ' + [crop.x, crop.y, crop.w, crop.h].join(',') +
-                        (mode === 'nav' ? ' (clip ETA / show far-ahead)' : ' (keep me-arrow)'));
-                }
-
-                const pre = a.scale === 'area' ? areaPrep(img, crop, srcW, srcH) : { img: img, crop: crop };
-                const sc = a.scale === 'area' ? 'nearest' : a.scale;
-                if (a.mode === 'video') {
-                    const atlas = processToYUV(pre.img, { outW: srcW, outH: srcH, crop: pre.crop, fit: a.fit, scale: sc, atlas: atlasBuf });
-                    atlasBuf = atlas;
-                    if (cr.frame(ref, atlas, ++frames) === false) { streamingActive=false; return; }
-                    saveHold('video', atlas);
-                    if (a.save && frames === 1) fs.writeFileSync(a.save, encodePNG(yuvAtlasToRGBA(atlas, srcW, srcH), srcW, srcH));
-                } else {
-                    const o = processImage(pre.img, { outW: srcW, outH: srcH, crop: pre.crop, fit: a.fit, scale: sc });
-                    if (cr.pixels(ref, null, o.rgba) === false) { streamingActive=false; return; }
-                    frames++;
-                    saveHold('image', o.rgba);
-                    if (a.save && frames === 1) fs.writeFileSync(a.save, encodePNG(o.rgba, srcW, srcH));
-                }
-
-                apply(true);
-                perf.sent += 1;
-                perf.totalSendMs += (nowMs() - startMs);
-                if (a.once) return endOnce();
-            } catch (e) {
-                streamingActive = false;
-                log('processamento falhou: ' + e.message);
-                if (!lastFrameAt || Date.now() - lastFrameAt > CAPTURE_GRACE_MS) apply(false);
-            } finally {
-                inFlight = false;
-            }
-        });
+    }
+    function previewStop(why) {
+        if (!preview.active) return;
+        preview.active = false; preview.img = null;
+        log('>> preview off (' + why + ')');
+        if (hub) hub.status();
     }
 
-    cr.connect();
-    loopTimer = setInterval(step, MIN_FRAME_INTERVAL_MS);
-    step();
+    const ctl = { enabled: true };
+    let fmtState = null, regionResult = null, cropMode = null;
+    const gate = a.gate ? (a.aaGate ? startAaGate : startGate)(a.gateInitial !== 'menu', log, (front, o) => {
+        log('>> screenOwner=' + o + ' -> ' + (front ? 'AA front' : 'hide'));
+        if (front) previewStop('Android Auto in front');
+        if (hub) hub.status();
+    }) : { front: true, guidance: null, ok: false };
+    const aaObs = a.aaObserve ? startAaGate(true, log, (front, o) => log('>> AA observe: front=' + front + ' (' + o + ')')) : null;
 
-    const end = () => {
-        stopped = true;
-        if (previewState.timer) clearTimeout(previewState.timer);
-        clearInterval(perfTimer);
-        if (loopTimer) clearInterval(loopTimer);
-        try { cr.set(ref, { visible: false }); } catch (e) {}
-        cr.close();
-        setTimeout(() => process.exit(0), 150);
-    };
+    function ctlStatus() {
+        const live = ctl.enabled && gate.front && (!a.requireFormat || fmtState === true);
+        const d = dstRect();
+        return {
+            ev: 'status',
+            state: !ctl.enabled ? 'off' : preview.active ? 'preview' : hold.holding ? 'holding' : live && shownState ? 'on' : 'standby',
+            mode: preview.active ? 'preview' : 'mirror',
+            note: 'Android Auto map only, while it is in front',
+            enabled: ctl.enabled, carplay: !!gate.front, guidance: gate.guidance, format: fmtState, holding: hold.holding,
+            preview: { active: preview.active, timeoutSec: 60, remainingSec: preview.active ? Math.max(0, Math.ceil((preview.until - Date.now()) / 1000)) : 0, hasSnapshot: !!lastImg },
+            rect: d, out: layer ? layer.out : outSize(d),
+            adjust: a.adjust || { zoom: 1.0, panX: 0, panY: 0 },
+            source: a.regionSource, target: a.target, nativeSlot: a.rect === null, regionResult: regionResult
+        };
+    }
+    function setRegion(rect, adjust, target) {
+        if (target === 'map' || target === 'panel') a.target = target;
+        if (rect === null && target) a.rect = null;
+        else if (rect) { const r = alignRect(rect); if (r) a.rect = r; }
+        if (adjust) a.adjust = { zoom: Math.max(0.5, Math.min(4.0, +adjust.zoom || 1.0)), panX: +adjust.panX || 0, panY: +adjust.panY || 0 };
+        preview.dirty = true;
+    }
+    hub = a.control ? startControl(a.ctlSock, ctlStatus, (m, sock) => {
+        const cmd = (m && m.cmd) || '';
+        if (cmd === 'enable') { ctl.enabled = true; log('>> control: enable'); }
+        else if (cmd === 'disable') { ctl.enabled = false; previewStop('disabled'); hold.has = false; hold.buf = null; hold.holding = false; log('>> control: disable'); }
+        else if (cmd === 'preview_enter' || cmd === 'enter_preview' || cmd === 'preview_start') { if (!gate.front) previewStart(); setRegion(m.rect, m.adjust, m.target); }
+        else if (cmd === 'preview_exit' || cmd === 'exit_preview' || cmd === 'preview_stop') previewStop('cmd');
+        else if (cmd === 'preview_region') {
+            setRegion(m.rect, m.adjust, m.target);
+            if (!gate.front && !preview.active) previewStart(); else if (preview.active) preview.until = Date.now() + PREVIEW_TIMEOUT_MS;
+        } else if (cmd === 'save_region') {
+            if (m.rect !== undefined || m.adjust || m.target) setRegion(m.rect, m.adjust, m.target);
+            const ok = saveUserRegion({ target: a.target, rect: a.rect, adjust: a.adjust }, a.userRegionPath);
+            regionResult = { id: m.id || null, ok: ok };
+            if (ok) a.regionSource = 'user:' + (a.userRegionPath || USER_REGION_PATH);
+            log('>> control: save region ' + (ok ? 'ok' : 'FAILED') + ' ' + a.target + ' ' + JSON.stringify(a.rect));
+            resizeWanted = true;
+            previewStop('saved');
+        } else if (cmd === 'reset_region') {
+            try { fs.unlinkSync(a.userRegionPath || USER_REGION_PATH); } catch (e) {}
+            const fresh = resolveRegion(parseArgs(rawArgv), rawArgv);
+            a.target = fresh.target; a.rect = fresh.rect; a.crop = fresh.crop; a.cropNav = fresh.cropNav;
+            a.fit = fresh.fit; a.scale = fresh.scale; a.adjust = fresh.adjust; a.regionSource = fresh.regionSource;
+            resizeWanted = true; preview.dirty = true;
+            log('>> control: reset region ' + a.target + ' ' + JSON.stringify(a.rect));
+        } else if (cmd === 'get_config' || cmd === 'get_snapshot') { try { sock.write(JSON.stringify(ctlStatus()) + '\n'); } catch (e) {} }
+        if (hub) hub.status();
+    }, log) : null;
+
+    log('ker-aa-map: ' + a.target + ' ' + JSON.stringify(dstRect()) + ', crop ' + [a.crop.x, a.crop.y, a.crop.w, a.crop.h].join(',') +
+        ', ' + a.fit + '/' + a.scale + ', ' + a.fps + ' fps, gate ' + (a.gate ? (a.aaGate ? 'AA' : 'CarPlay') : 'OFF') +
+        ', format ' + (a.requireFormat ? 'on' : 'OFF') + ', hold-last ' + (a.holdLast ? 'on' : 'OFF') + ', region ' + a.regionSource);
+    cr.connect();
+
+    let stopped = false, t0 = Date.now(), sent = 0;
+    const endOnce = () => { stopped = true; cr.close(); process.exit(0); };
+    function next(ms) { if (!stopped) setTimeout(tick, Math.max(0, ms)); }
+    function tick() {
+        if (stopped) return;
+        if (resizeWanted) { resizeWanted = false; ensureLayer(true); }
+        if (!ctl.enabled) { hold.has = false; hold.buf = null; hold.holding = false; apply(false); return next(400); }
+
+        if (preview.active) {
+            if (Date.now() >= preview.until) { previewStop('timeout 60 s'); apply(false); return next(200); }
+            if (preview.dirty && preview.img) {
+                preview.dirty = false;
+                try { send(preview.img); } catch (e) { log('preview failed: ' + e.message); }
+            }
+            return next(150);
+        }
+
+        if (!(gate.front && (!a.requireGuidance || gate.guidance !== false))) {
+            keepOrHide(gate.front ? 'guidance' : 'Android Auto not in front');
+            if (a.snapUsb && Date.now() - snap.last >= a.snapUsb * 1000) {
+                return grab(a, (e2, img2) => { if (!e2) snapUsb(a, img2, 'hidden'); next(400); });
+            }
+            return next(400);
+        }
+
+        const t = Date.now();
+        grab(a, (err, img) => {
+            if (stopped) return;
+            if (err) {
+                log('captura falhou: ' + (err.message || err));
+                keepOrHide('capture failed');
+                if (a.once) return endOnce();
+                return next(500);
+            }
+            if (!ctl.enabled || !gate.front || preview.active) return next(0);
+            lastImg = img;
+            snapUsb(a, img, 'shown' + (aaObs ? '_aa' + (aaObs.front ? 1 : 0) : ''));
+            if (a.requireFormat) {
+                const d = detectDashboard(img, a.fmt);
+                if (d.dashboard !== fmtState) { fmtState = d.dashboard; log('>> formato ' + (d.dashboard ? 'map' : 'other') + ' -> ' + (d.dashboard ? 'live' : 'hold/hide')); if (hub) hub.status(); }
+                if (!d.dashboard) { keepOrHide('not the map'); if (a.once) return endOnce(); return next(a.fmtInterval); }
+            }
+            hold.holding = false;
+            try {
+                const mode = gate.guidance === true ? 'nav' : 'free';
+                if (mode !== cropMode) { cropMode = mode; const c = activeCrop(); log('>> crop ' + mode + ' ' + [c.x, c.y, c.w, c.h].join(',')); }
+                if (send(img)) sent++;
+                if (a.verbose || (sent && sent % Math.max(1, Math.round(a.fps * 30)) === 0))
+                    log('frame ' + sent + ' (' + (Date.now() - t) + ' ms, ' + (sent / ((Date.now() - t0) / 1000)).toFixed(1) + ' fps avg)');
+            } catch (e) { log('processamento falhou: ' + e.message); }
+            if (a.once) return endOnce();
+            next(a.interval - (Date.now() - t));
+        });
+    }
+    tick();
+
+    const end = () => { stopped = true; try { if (ref) cr.set(ref, { visible: false }); } catch (e) {} cr.close(); setTimeout(() => process.exit(0), 150); };
     process.on('SIGINT', end);
     process.on('SIGTERM', end);
 }

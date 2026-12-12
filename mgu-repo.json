@@ -5,7 +5,7 @@
       "id": "ker-aa-map",
       "kind": "tool",
       "title": "KER AA Map",
-      "version": "0.2.3",
+      "version": "0.3.0",
       "path": "native/ker-aa-map",
       "mguHmi": [
         "ID7"
@@ -20,7 +20,7 @@
       "id": "ker_aa_map_center",
       "kind": "app",
       "title": "KER AA Map Center",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "path": "apps/ker_aa_map_center",
       "build": {
         "python": "tools/build_center.py",
@@ -43,7 +43,7 @@
       ],
       "uninstallable": true,
       "requires": {
-        "ker-aa-map": "0.2.2",
+        "ker-aa-map": "0.3.0",
         "mgu-deploy": "0.7.0",
         "app-privacy": "1.0.0"
       }

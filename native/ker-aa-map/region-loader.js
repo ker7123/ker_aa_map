@@ -119,7 +119,7 @@ function resolveRegion(a, argv) {
     if (!has('--fit')) a.fit = base.fit;
     if (!has('--scale')) a.scale = base.scale;
     a.adjust = base.adjust;
-    a.regionSource = userCfg ? ('user:' + userPath) : (themeUsed ? ('theme:' + themeUsed) : 'default:oem_map');
+    a.regionSource = userCfg ? ('user:' + userPath) : (themeUsed ? ('theme:' + themeUsed) : 'default');
     return a;
 }
 
