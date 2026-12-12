@@ -8,8 +8,13 @@ const DEFAULT_SOCK = '/dev/shm/ker-aa-map/ctl.sock';
 const RECONNECT_MS = 2000;
 const RESET_CONFIRM_MS = 3000;
 
+// Positions are cluster (panel, 1920x720) coordinates. Only 'BMW 순정 슬롯' uses BMW's own map target
+// (native, no rect). Moving or resizing always works on the panel target: a rect sent with target 'map'
+// is measured inside BMW's map slot, which is why X/Y/W/H edits did not land where the app showed them.
+const NATIVE_START = { x: 416, y: 120, w: 1088, h: 480 };   // first custom rect after the BMW slot
 const PRESETS = [
     { name: 'BMW 순정 슬롯', target: 'map', native: true, rect: { x: 0, y: 0, w: 1088, h: 480 } },
+    { name: 'KER 계기판 지도 칸', target: 'panel', rect: { x: 551, y: 214, w: 504, h: 304 } },
     { name: '커스텀 와이드', target: 'panel', rect: { x: 480, y: 150, w: 960, h: 420 } },
     { name: '커스텀 컴팩트', target: 'panel', rect: { x: 640, y: 200, w: 640, h: 320 } }
 ];
@@ -208,7 +213,11 @@ class AaMapControl extends EventEmitter {
         }
 
         if (this._tab === 'rect') {
-            this._native = false;
+            if (this._native || this._target !== 'panel') {
+                this._rect = alignRect(this._native ? NATIVE_START : this._rect);
+                this._target = 'panel';
+                this._native = false;
+            }
             const xyStep = this._coarse ? 20 : 2;
             const wStep = this._coarse ? 20 : 4;
             const hStep = this._coarse ? 20 : 2;
@@ -345,6 +354,7 @@ class AaMapControl extends EventEmitter {
             lines: lines, buttons: fixed.concat(dynamic),
             connected: ok, state: this._state, enabled: this._enabled,
             source: this._shortSource(), note: this._note, dirty: this._dirty,
+            native: this._native, target: this._target,
             rect: { ...r }, adjust: { ...a }, tab: this._tab, coarse: this._coarse
         };
     }

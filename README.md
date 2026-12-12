@@ -12,7 +12,7 @@ BMW MGU (iDrive 7 / ID7) 환경에서 센터 디스플레이의 **Android Auto �
 * **유연한 출력 영역 및 크롭 설정 (`region-loader.js`):**
   * 기본 순정 지도 칸(`1088×480`)뿐만 아니라 커스텀 계기판 테마를 위한 임의 출력 영역(`X, Y, W, H`)을 지원합니다.
   * 가로 폭(4의 배수) 및 세로 높이(짝수) 자동 정렬과 `zoom` / `panX` / `panY` 미세 보정을 지원합니다.
-* **센터 디스플레이 실시간 설정 앱 (`app/ker_aa_map_toggle`):**
+* **센터 디스플레이 실시간 설정 앱 (`apps/ker_aa_map_center`, KER AA Map Center):**
   * iDrive 컨트롤러 또는 터치스크린으로 계기판을 보면서 미러링 ON/OFF, 출력 위치(`X, Y`), 크기(`W, H`), 지도 확대/축소(`Zoom`) 및 이동(`Pan X/Y`), 프리셋 전환을 실시간으로 조절할 수 있습니다.
   * 설정 저장 시 `/var/opt/ker-aa-map/user-region.json`에 영구 기록됩니다.
 
@@ -25,22 +25,20 @@ ker_aa_map/
 ├── LICENSE                        # 오픈소스 라이선스 전문
 ├── README.md                      # 프로젝트 안내 문서
 ├── native/
-│   └── ker-aa-map/                # 계기판 렌더링 백그라운드 서비스 (tool, v0.2.1)
+│   └── ker-aa-map/                # 계기판 렌더링 백그라운드 서비스 (tool, v0.3.1)
 │       ├── component.json
 │       ├── ker-aa-map-cluster.js  # 캡처·인코딩·IPC 소켓 서버
 │       ├── region-loader.js       # 계층형 영역/보정 설정 로더
 │       ├── check-conflict.js      # 타 계기판 지도 앱 충돌 검사
 │       └── ker-aa-map.service     # systemd 유닛 파일
-└── app/
-    └── ker_aa_map_toggle/         # iDrive 센터 디스플레이 설정 앱 (app, v0.2.2)
-        ├── mgu-app.json
-        ├── release.json
-        ├── ker_aa_map_toggle@0.2.2.src.tgz
-        ├── src/
-        │   ├── app.js             # OAP RHMI 애플리케이션 수명 주기 및 바인딩
-        │   └── control.js         # /dev/shm/ker-aa-map/ctl.sock 제어 클라이언트
-        └── ker_aa_map_toggle@0.2.2/
-            └── rhmiData/          # ID7 RHMI 레이아웃 및 리소스
+├── apps/
+│   └── ker_aa_map_center/         # iDrive 센터 디스플레이 설정 앱 (app, v0.1.5)
+│       ├── app.json
+│       ├── main.js                # 화면 (터치 캔버스)
+│       └── control.js             # /dev/shm/ker-aa-map/ctl.sock 제어 클라이언트
+└── tools/
+    ├── build_center.py            # Store가 차에서 센터 앱을 빌드할 때 사용
+    └── mgu-center-kit.tar.gz
 ```
 
 ## 요구 사항
@@ -55,10 +53,8 @@ ker_aa_map/
 
 1. 헤드유닛의 **MGU Store** 앱을 실행합니다.
 2. 저장소 목록에 본 GitHub 저장소(`https://github.com/ker7123/ker_aa_map`)를 등록하고 새로고침합니다.
-3. **KER AA Map** 서비스를 설치하고 센터 화면에서 사용할 앱을 선택합니다.
-   * **KER AA Map** (`native/ker-aa-map`, `tool`)
-   * **KER AA Map Center** (`apps/ker_aa_map_center`, `app`)
-   * **KER AA Map Toggle** (`app/ker_aa_map_toggle`, 기본 iDrive 목록 앱)
+3. **KER AA Map**(`native/ker-aa-map`, 서비스)과 **KER AA Map Center**(`apps/ker_aa_map_center`, 센터 앱)를 설치합니다.
+   * 예전 **KER AA Map Toggle**이 깔려 있으면 Store에서 지웁니다 (0.1.5부터 Center 하나로 통합, 카탈로그에서 빠짐).
 
 ### KER AA Map Center
 
@@ -115,24 +111,20 @@ ker_aa_map/
 
 ## 센터 디스플레이 설정 앱 사용법
 
-차량 iDrive 메뉴의 **Apps → KER AA Map Toggle**을 실행하면 계기판을 보면서 실시간으로 화면을 맞출 수 있습니다.
+**Apps → KER AA Map Center**를 열고 계기판을 보면서 맞춥니다.
 
-* **상태 표시줄 (상단 5줄):** 현재 미러링 동작 상태(`ON` / `OFF` / `holding` / `standby`), 설정 출처(`순정기본` / `테마` / `사용자`), 현재 좌표(`X, Y, W, H`), 배율 및 이동(`Zoom, PanX, PanY`)이 표시됩니다.
-* **고정 버튼:**
-  * `미러링 끄기 / 켜기`: 계기판 미러링 즉시 제어
-  * `모드: 영역 조절 / 확대·프리셋`: 하단 8개 조작 버튼의 기능 전환
-  * `단위: 미세 / 크게`: 조절 스텝 전환 (미세: `X/Y/H ±2px`, `W ±4px`, `Zoom ±0.05x` / 크게: `±20px`, `Zoom ±0.20x`)
-  * `설정 저장`: 현재 조정된 값을 `/var/opt/ker-aa-map/user-region.json`에 영구 저장
-* **가변 버튼 (모드별 전환):**
-  * **영역 조절 모드:** `X -/+`, `Y -/+`, `W -/+`, `H -/+`
-  * **확대·프리셋 모드:** `Zoom -/+`, `PanX -/+`, `PanY -/+`, `프리셋 전환` (순정 `1088×480` / 와이드 `960×420` / 컴팩트 `640×320`), `기본값 초기화` (3초 내 2회 클릭 시 초기화)
+* 좌표는 모두 계기판 전체(`panel`, 1920×720) 기준입니다. **BMW 순정 지도 칸**만 BMW의 지도 자리(`map`)를 그대로 씁니다.
+* **위치 · 크기**: `X / Y / W / H` 조절. 순정 칸 상태에서 누르면 계기판 좌표 영역으로 바뀌어 조절이 시작됩니다.
+* **확대 · 프리셋**: 배율·이동, **프리셋**(BMW 순정 지도 칸 → KER 계기판 지도 칸 `551,214 504×304` → 와이드 `960×420` → 컴팩트 `640×320`), **기본값 초기화**(3초 안에 두 번).
+* **설정 저장**: `/var/opt/ker-aa-map/user-region.json`에 저장, 재시동 후에도 유지.
+* 단위: 미세 `X/Y/H ±2px`, `W ±4px`, `Zoom ±0.05x` / 크게 `±20px`, `Zoom ±0.20x`.
 
 ## 라이선스
 
 본 저장소는 컴포넌트별로 다른 오픈소스 라이선스가 적용됩니다. 자세한 내용은 [NOTICE.md](NOTICE.md) 및 [LICENSE](LICENSE)를 참고하세요.
 
 * `native/ker-aa-map`: **MPL-2.0** (Mozilla Public License 2.0)
-* `app/ker_aa_map_toggle`: **GPL-3.0-or-later** (GNU General Public License v3.0 or later)
+* `apps/ker_aa_map_center`: **GPL-3.0-or-later** (GNU General Public License v3.0 or later)
 
 ## 0.2.2 / Center 0.1.1
 
@@ -158,3 +150,12 @@ Dedicated capture filenames (`ker_aa_map_cap.rgb/png`) to avoid racing old carpl
 
 ## Center 0.1.4 (2026-12-12)
 App icon (`apps/ker_aa_map_center/icon.png`, 140×140, tile 130×130 with a 5 px clear margin like the other ID7 app icons).
+
+## Center 0.1.5 (2026-12-12)
+
+- 위치 적용 수정: 예전에는 순정 칸(`map`) 상태에서 X/Y/W/H를 바꾸면 좌표가 BMW 지도 칸 안쪽 기준으로 전송되어, 앱에 보이는 위치와 계기판 위치가 달랐음. 이제 위치·크기 조절은 항상 계기판 전체(`panel`) 좌표로 보냄.
+- 프리셋에 **KER 계기판 지도 칸**(`panel` 551,214 504×304) 추가.
+- 순정 칸일 때 미니 화면에 "BMW 순정 지도 칸"으로 표시 (가짜 좌표 0,0 대신).
+- **KER AA Map Toggle** 앱 삭제: Center와 같은 제어 코드(`control.js`)를 쓰는 중복 앱이었음. `control.js`는 `apps/ker_aa_map_center/`로 이동.
+- 예전에 순정 칸 상태로 좌표를 저장했다면 프리셋 또는 위치 조절 후 **설정 저장**을 한 번 다시 눌러야 함.
+- 실차 미검증.

@@ -45,7 +45,9 @@ function drawStatus(cv, model, action) {
     for (let col = 1; col < 4; col++) cv.line(x + col * 100, y, x + col * 100, y + h, 1, UI.border);
     cv.line(x, y + h / 2, x + w, y + h / 2, 1, UI.border);
     cv.strokeRoundRect(x, y, w, h, 6, 1, UI.border);
-    if (model.connected) {
+    if (model.connected && model.native) {
+        label(cv, 'BMW 순정 지도 칸', x + w / 2, y + h / 2 + 8, 22, UI.dim, 'center');
+    } else if (model.connected) {
         const rect = model.rect;
         const rx = x + Math.round(rect.x * scale);
         const ry = y + Math.round(rect.y * scale);
@@ -56,8 +58,8 @@ function drawStatus(cv, model, action) {
     }
 
     const r = model.rect;
-    label(cv, model.connected ? r.w + ' × ' + r.h + ' px' : '—', 56, 385, 23);
-    label(cv, model.connected ? 'X ' + r.x + '   Y ' + r.y : '—', 520, 385, 20, UI.dim, 'right');
+    label(cv, !model.connected ? '—' : model.native ? '순정 칸 (BMW)' : r.w + ' × ' + r.h + ' px', 56, 385, 23);
+    label(cv, model.connected && !model.native ? 'X ' + r.x + '   Y ' + r.y : '—', 520, 385, 20, UI.dim, 'right');
     button(cv, 'power', 56, 416, 468, 60,
         model.connected && model.enabled ? '미러링 끄기' : '미러링 켜기',
         action(0), model.connected && !model.enabled);

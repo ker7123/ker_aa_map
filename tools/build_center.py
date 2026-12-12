@@ -31,7 +31,6 @@ def main(app_id, version, directory):
             kit.extractall(stage, filter="data")
         app_stage = stage / "apps" / app_id
         shutil.copytree(app, app_stage)
-        shutil.copyfile(root / "app" / "ker_aa_map_toggle" / "src" / "control.js", app_stage / "control.js")
         shutil.copytree(sdk, stage / "oap-sdk", ignore=shutil.ignore_patterns("source"))
         sys.path.insert(0, str(stage / "kit" / "tools"))
         import build
