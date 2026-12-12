@@ -159,3 +159,10 @@ App icon (`apps/ker_aa_map_center/icon.png`, 140×140, tile 130×130 with a 5 px
 - **KER AA Map Toggle** 앱 삭제: Center와 같은 제어 코드(`control.js`)를 쓰는 중복 앱이었음. `control.js`는 `apps/ker_aa_map_center/`로 이동.
 - 예전에 순정 칸 상태로 좌표를 저장했다면 프리셋 또는 위치 조절 후 **설정 저장**을 한 번 다시 눌러야 함.
 - 실차 미검증.
+
+## 0.3.2 service / Center 0.1.6 (2026-12-13)
+
+미리보기가 계기판에 안 뜨던 문제 수정 (실차 미검증).
+- 0.3.0~0.3.1은 미리보기 그림을 한 번만 보내고, 렌더러가 거절하거나 레이어를 다시 만들면 다시 보내지 않았음 → 계기판이 빈 채로 남을 수 있었음. 이제 받아들여질 때까지 다시 보내고, 미리보기 중에는 1초마다 다시 보냄 (비디오 레이어에 한 장만 보내면 유지되지 않을 수 있어서).
+- 시동 후 AA 지도가 한 번도 안 떴으면 보여 줄 지도 사진이 없음: 예전에는 이때 센터 화면(센터 앱 자신)을 찍었음. 이제 찍지 않고 센터 앱에 "미리보기: 지도 사진 없음"으로 표시.
+- 로그(mirror.log): `preview on … map picture yes/NO`, `preview shown …`, `preview not sent: <이유>`, `preview ignored: Android Auto counted as in front`.

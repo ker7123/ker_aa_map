@@ -13,7 +13,8 @@ const UI = {
 };
 const STATES = {
     off: '꺼짐', on: '미러링 중', standby: '지도 연결 대기',
-    holding: '마지막 화면 유지', preview: '미리보기 중'
+    holding: '마지막 화면 유지', preview: '미리보기 중',
+    preview_nosnap: '미리보기: 지도 사진 없음'
 };
 
 function label(cv, text, x, y, size, tint = UI.text, align = 'left') {

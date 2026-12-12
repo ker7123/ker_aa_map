@@ -12,6 +12,7 @@ const SIZES = { panel: [1920, 720], map: [1088, 480], hud: [800, 480] };
 const SOMEIP_NODE = '/usr/lib/someip.node';
 
 const PREVIEW_TIMEOUT_MS = 60000;
+const PREVIEW_REPUSH_MS = 1000;
 const MAX_OUT = { w: 1088, h: 480 };   // largest transfer buffer (the OEM map slot); bigger areas are scaled by the renderer
 
 /* ---------------------------------------------------------------- PNG decode (só p/ --infile .png) */
@@ -646,6 +647,7 @@ function main() {
     function releaseLayer() {
         const old = ref;
         ref = 0; layer = null; shownState = null; atlasBuf = null; hold.has = false; hold.buf = null;
+        if (preview.active) preview.dirty = true;   // 0.3.2: the new layer needs the preview picture again
         if (!old) return;
         // hiding does not free the renderer's pixel memory; drop does
         if (typeof cr.drop === 'function') cr.drop(old);
@@ -679,19 +681,21 @@ function main() {
     }
     function activeCrop() { return applyAdjust(gate.guidance === true ? a.cropNav : a.crop, a.adjust); }
     // one picture into the layer (live capture or preview); returns false when nothing was sent
+    let sendFail = '';
     function send(img) {
-        if (!ensureLayer(false) || !ref) return false;
+        sendFail = '';
+        if (!ensureLayer(false) || !ref) { sendFail = cr.ready === false ? 'renderer not ready' : Date.now() < retryLayerAt ? 'layer retry wait' : 'no layer'; return false; }
         const o = layer.out, crop = activeCrop();
         const pre = a.scale === 'area' ? areaPrep(img, crop, o.w, o.h) : { img: img, crop: crop };
         const sc = a.scale === 'area' ? 'nearest' : a.scale;
         if (a.mode === 'video') {
             const atlas = processToYUV(pre.img, { outW: o.w, outH: o.h, crop: pre.crop, fit: a.fit, scale: sc, atlas: atlasBuf && atlasBuf.length ? atlasBuf : null });
             atlasBuf = atlas;
-            if (cr.frame(ref, atlas, frames++) === false) return false;
+            if (cr.frame(ref, atlas, frames++) === false) { sendFail = 'frame refused'; return false; }
             saveHold('video', atlas);
         } else {
             const out = processImage(pre.img, { outW: o.w, outH: o.h, crop: pre.crop, fit: a.fit, scale: sc });
-            if (cr.pixels(ref, null, out.rgba) === false) return false;
+            if (cr.pixels(ref, null, out.rgba) === false) { sendFail = 'pixels refused'; return false; }
             frames++;
             saveHold('image', out.rgba);
         }
@@ -719,13 +723,14 @@ function main() {
 
     /* preview: the last live capture (kept in memory, never encoded to a file) */
     let lastImg = null;
-    const preview = { active: false, until: 0, img: null, dirty: false };
+    // 0.3.2: the picture is re-sent until the renderer takes it (0.3.0/0.3.1 sent it once and gave up on
+    // a refusal, so the cluster could stay empty). Without a map picture (AA map not shown since start)
+    // nothing is captured: the screen then is the Center app itself, not the map.
+    const preview = { active: false, until: 0, img: null, dirty: false, shown: false, failLogAt: 0, sentAt: 0 };
     function previewStart() {
-        preview.active = true; preview.until = Date.now() + PREVIEW_TIMEOUT_MS; preview.dirty = true;
+        preview.active = true; preview.until = Date.now() + PREVIEW_TIMEOUT_MS; preview.dirty = true; preview.shown = false;
         if (!preview.img) preview.img = lastImg;
-        if (!preview.img) {
-            grab(a, (err, img) => { if (!err && preview.active) { preview.img = img; preview.dirty = true; } });
-        }
+        log('>> preview on: target ' + a.target + ' ' + JSON.stringify(dstRect()) + ', map picture ' + (preview.img ? 'yes' : 'NO (show the AA map once first)'));
     }
     function previewStop(why) {
         if (!preview.active) return;
@@ -748,7 +753,7 @@ function main() {
         const d = dstRect();
         return {
             ev: 'status',
-            state: !ctl.enabled ? 'off' : preview.active ? 'preview' : hold.holding ? 'holding' : live && shownState ? 'on' : 'standby',
+            state: !ctl.enabled ? 'off' : preview.active ? (preview.img ? 'preview' : 'preview_nosnap') : hold.holding ? 'holding' : live && shownState ? 'on' : 'standby',
             mode: preview.active ? 'preview' : 'mirror',
             note: 'Android Auto map only, while it is in front',
             enabled: ctl.enabled, carplay: !!gate.front, guidance: gate.guidance, format: fmtState, holding: hold.holding,
@@ -773,7 +778,9 @@ function main() {
         else if (cmd === 'preview_exit' || cmd === 'exit_preview' || cmd === 'preview_stop') previewStop('cmd');
         else if (cmd === 'preview_region') {
             setRegion(m.rect, m.adjust, m.target);
-            if (!gate.front && !preview.active) previewStart(); else if (preview.active) preview.until = Date.now() + PREVIEW_TIMEOUT_MS;
+            if (!gate.front && !preview.active) previewStart();
+            else if (preview.active) preview.until = Date.now() + PREVIEW_TIMEOUT_MS;
+            else log('preview ignored: Android Auto counted as in front (screenOwner gate)');
         } else if (cmd === 'save_region') {
             if (m.rect !== undefined || m.adjust || m.target) setRegion(m.rect, m.adjust, m.target);
             const ok = saveUserRegion({ target: a.target, rect: a.rect, adjust: a.adjust }, a.userRegionPath);
@@ -808,11 +815,20 @@ function main() {
 
         if (preview.active) {
             if (Date.now() >= preview.until) { previewStop('timeout 60 s'); apply(false); return next(200); }
+            // the layer is a video layer: one lone frame may not stay up, so the picture is re-sent once a second
+            if (preview.img && !preview.dirty && Date.now() - preview.sentAt >= PREVIEW_REPUSH_MS) preview.dirty = true;
             if (preview.dirty && preview.img) {
-                preview.dirty = false;
-                try { send(preview.img); } catch (e) { log('preview failed: ' + e.message); }
+                let ok = false;
+                try { ok = send(preview.img); } catch (e) { sendFail = e.message; }
+                if (ok) {
+                    preview.dirty = false; preview.sentAt = Date.now();
+                    if (!preview.shown) { preview.shown = true; log('>> preview shown ' + JSON.stringify(layer.dst) + ' out ' + layer.out.w + 'x' + layer.out.h); }
+                } else if (Date.now() - preview.failLogAt >= 5000) {
+                    preview.failLogAt = Date.now();
+                    log('preview not sent: ' + (sendFail || '?') + ' (retrying)');
+                }
             }
-            return next(150);
+            return next(preview.dirty ? 300 : 150);
         }
 
         if (!(gate.front && (!a.requireGuidance || gate.guidance !== false))) {
