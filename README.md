@@ -155,3 +155,6 @@ Dedicated capture filenames (`ker_aa_map_cap.rgb/png`) to avoid racing old carpl
 ## 0.3.1 service / Center 0.1.3 (2026-12-12)
 
 공개 배포용으로 기본값을 다시 ID7 순정 지도 칸(`map`, 1088×480)으로 되돌림. 프리셋도 0.2.x 목록(순정 / 와이드 / 컴팩트) 그대로. 커스텀 계기판 칸은 센터 앱에서 위치·크기를 맞추고 저장하면 `user-region.json`으로 유지됨. 처리 방식은 0.3.0과 같음 (carplay-map 0.4.1 순차 루프).
+
+## Center 0.1.4 (2026-12-12)
+App icon (`apps/ker_aa_map_center/icon.png`, 140×140, tile 130×130 with a 5 px clear margin like the other ID7 app icons).

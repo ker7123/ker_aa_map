@@ -20,7 +20,7 @@
       "id": "ker_aa_map_center",
       "kind": "app",
       "title": "KER AA Map Center",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "path": "apps/ker_aa_map_center",
       "build": {
         "python": "tools/build_center.py",
