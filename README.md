@@ -151,3 +151,7 @@ Dedicated capture filenames (`ker_aa_map_cap.rgb/png`) to avoid racing old carpl
 - 기본값: KER 계기판 지도 칸 (`panel` 551,214, 504×304) — ker-cluster와 함께 차에서 확인된 위치. 센터 앱 프리셋 첫 번째도 이 칸.
 - 차에 예전에 저장한 `user-region.json`이 있으면 그것이 우선: 센터 앱에서 "초기화"를 누르면 새 기본값으로 돌아감.
 - 실차 미검증.
+
+## 0.3.1 service / Center 0.1.3 (2026-12-12)
+
+공개 배포용으로 기본값을 다시 ID7 순정 지도 칸(`map`, 1088×480)으로 되돌림. 프리셋도 0.2.x 목록(순정 / 와이드 / 컴팩트) 그대로. 커스텀 계기판 칸은 센터 앱에서 위치·크기를 맞추고 저장하면 `user-region.json`으로 유지됨. 처리 방식은 0.3.0과 같음 (carplay-map 0.4.1 순차 루프).

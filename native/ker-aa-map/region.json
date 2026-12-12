@@ -1,6 +1,6 @@
 {
-  "target": "panel",
-  "rect": { "x": 551, "y": 214, "w": 504, "h": 304 },
+  "target": "map",
+  "rect": null,
   "crop": { "x": 127, "y": 17, "w": 1145, "h": 686 },
   "cropNav": { "x": 127, "y": 17, "w": 1145, "h": 686 },
   "fit": "fill",

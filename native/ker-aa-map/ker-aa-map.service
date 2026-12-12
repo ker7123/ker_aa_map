@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Based on Brusk-eng/carplay-map-cluster (MPL-2.0)
 [Unit]
-Description=ker-aa-map 0.3.0: Android Auto map to the BMW MGU cluster (carplay-map 0.4.1 loop; region.json / user-region.json)
+Description=ker-aa-map 0.3.1: Android Auto map to the BMW MGU cluster (carplay-map 0.4.1 loop; region.json / user-region.json)
 RequiresMountsFor=/var/opt
 Wants=cluster-render.socket
 After=cluster-render.socket winston.service vsomeipd.service local-fs.target
