@@ -727,10 +727,14 @@ function main() {
     // a refusal, so the cluster could stay empty). Without a map picture (AA map not shown since start)
     // nothing is captured: the screen then is the Center app itself, not the map.
     const preview = { active: false, until: 0, img: null, dirty: false, shown: false, failLogAt: 0, sentAt: 0 };
+    // 0.3.3: preview shows a bundled test image (centre-screen size, AA map area framed, sign column marked),
+    // so it works without having shown the AA map first. The last live capture is only a fallback.
+    let testImg = null;
+    try { testImg = decodePNG(fs.readFileSync(path.join(__dirname, 'preview-test.png'))); } catch (e) { log('preview-test.png not loaded: ' + e.message); }
     function previewStart() {
         preview.active = true; preview.until = Date.now() + PREVIEW_TIMEOUT_MS; preview.dirty = true; preview.shown = false;
-        if (!preview.img) preview.img = lastImg;
-        log('>> preview on: target ' + a.target + ' ' + JSON.stringify(dstRect()) + ', map picture ' + (preview.img ? 'yes' : 'NO (show the AA map once first)'));
+        preview.img = testImg || lastImg;
+        log('>> preview on: target ' + a.target + ' ' + JSON.stringify(dstRect()) + ', picture ' + (testImg ? 'test image' : preview.img ? 'last capture' : 'NONE'));
     }
     function previewStop(why) {
         if (!preview.active) return;
