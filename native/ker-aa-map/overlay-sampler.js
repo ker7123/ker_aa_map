@@ -3,16 +3,19 @@
 //
 // Off by default. When on, every live capture that is already taken for the map mirror is
 // also looked at here (no extra capture). Only two kinds of small crops are kept:
-//   sign_*.png  the right sign column (speed, limit, cameras, warnings) when its content changes
+//   sign_*.png  the right sign column (speed, limit, cameras, warnings) when its content changes;
+//               for an app whose column is not known yet (Kakao, TMAP): the boxes around sign-like
+//               shapes (red rings, yellow signs) found anywhere in the map area
 //   card_*.png  the box around a large highway/lane card when one is found and it changes
 // The map, the turn card, the ETA card and addresses are never written. Files go to a
-// RAM queue first and are written to the USB stick in batches (one remount per batch).
+// RAM queue first and are written to the USB stick in batches (one remount per batch),
+// one folder per map app: ker-aa-overlay/<naver|kakao|tmap>/.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
-const { DEFAULT_PROVIDER, getProvider, canSample } = require('./providers');
+const { DEFAULT_PROVIDER, PROVIDER_ORDER, getProvider, canSample } = require('./providers');
 
 const CONFIG_PATH = '/var/opt/ker-aa-map/overlay.json';
 const USB_DIR = 'ker-aa-overlay';
@@ -117,6 +120,25 @@ function countCells(g, mask) {
     return n;
 }
 
+// Every 4-connected group of `mask` cells with minN..maxN cells, as cell boxes.
+function allBlobs(g, mask, minN, maxN) {
+    const seen = new Uint8Array(g.state.length), stack = [], out = [];
+    for (let s = 0; s < g.state.length; s++) {
+        if (seen[s] || !(g.state[s] & mask)) continue;
+        let n = 0, cx0 = 1e9, cy0 = 1e9, cx1 = -1, cy1 = -1;
+        stack.push(s); seen[s] = 1;
+        while (stack.length) {
+            const k = stack.pop(), cx = k % g.cols, cy = (k / g.cols) | 0;
+            n++;
+            if (cx < cx0) cx0 = cx; if (cx > cx1) cx1 = cx; if (cy < cy0) cy0 = cy; if (cy > cy1) cy1 = cy;
+            const nb = [cx > 0 ? k - 1 : -1, cx < g.cols - 1 ? k + 1 : -1, cy > 0 ? k - g.cols : -1, cy < g.rows - 1 ? k + g.cols : -1];
+            for (let j = 0; j < 4; j++) { const q = nb[j]; if (q >= 0 && !seen[q] && (g.state[q] & mask)) { seen[q] = 1; stack.push(q); } }
+        }
+        if (n >= minN && n <= maxN) out.push({ n: n, cx0: cx0, cy0: cy0, cx1: cx1, cy1: cy1 });
+    }
+    return out;
+}
+
 // Largest 4-connected group of cells that carry one of `mask`; returns its cell box.
 function largestBlob(g, mask) {
     const seen = new Uint8Array(g.state.length), stack = [];
@@ -175,6 +197,7 @@ function usbStick() {
 
 // ------------------------------------------------------------------ sampler
 const SIGN_CELL = 23, SIGN_STEP = 3, SIGN_FRAC = 0.18, SIGN_MIN_DIFF = 2;
+const BLOB_CELL = 16, BLOB_STEP = 3, BLOB_FRAC = 0.18, BLOB_MIN = 3, BLOB_MAX = 60, BLOB_MARGIN = 12, BLOB_MAX_PER_FRAME = 4;
 const CARD_CELL = 32, CARD_STEP = 4, CARD_FRAC = 0.35, CARD_MIN_CELLS = 6, CARD_MARGIN = 24;
 const QUEUE_MAX_BYTES = 16 * 1024 * 1024, FLUSH_MS = 20000, FLUSH_FILES = 30;
 
@@ -190,7 +213,7 @@ class OverlaySampler {
         this.queue = []; this.queueBytes = 0;
         this.saved = 0; this.dropped = 0; this.flushing = false; this.lastFlush = Date.now();
         this.usbState = 'unknown'; this.full = false; this.seq = 0;
-        this.sign = { prev: null, saved: null, lastAt: 0, present: false };
+        this.sign = { prev: null, saved: null, lastAt: 0, present: false, prevKey: null, savedKey: null };
         this.card = { prev: null, savedBox: null, savedGrid: null, lastAt: 0, present: false, nearLogAt: 0 };
         this.frames = 0;
         if (this.enabled) this.log('overlay sampler: ON at start (' + this.cfg.provider + ')');
@@ -207,10 +230,25 @@ class OverlaySampler {
         return ok;
     }
 
+    // which map app the samples are for (folder name); resets the change detectors
+    setProvider(id) {
+        if (PROVIDER_ORDER.indexOf(id) < 0 || !getProvider(id)) return false;
+        if (this.cfg.provider !== id) { this.flush(); this.cfg.provider = id; this.resetDetectors(); }
+        const ok = this.outDir ? true : saveConfig(this.cfg, this.configPath);
+        this.log('overlay sampler: map app ' + id + (ok ? '' : ' — overlay.json save FAILED'));
+        return ok;
+    }
+
+    resetDetectors() {
+        this.sign = { prev: null, saved: null, lastAt: 0, present: false, prevKey: null, savedKey: null };
+        this.card = { prev: null, savedBox: null, savedGrid: null, lastAt: 0, present: false, nearLogAt: 0 };
+    }
+
     status() {
         const p = getProvider(this.cfg.provider);
         return {
             provider: this.cfg.provider, providerName: p ? p.name : '?', providerStatus: p ? p.status : 'unknown',
+            providers: PROVIDER_ORDER.map((id) => ({ id: id, name: getProvider(id).name, status: getProvider(id).status })),
             items: this.cfg.items,
             sample: { enabled: this.enabled, saved: this.saved, pending: this.queue.length, dropped: this.dropped, usb: this.usbState, full: this.full, max: this.cfg.sample.maxFiles }
         };
@@ -229,6 +267,7 @@ class OverlaySampler {
     }
 
     checkSigns(img, prov, now, guidance) {
+        if (!prov.regions.signs) return this.checkSignBlobs(img, prov, now, guidance);
         const r = prov.regions.signs, s = this.sign;
         const g = cellGrid(img, r, SIGN_CELL, SIGN_STEP, SIGN_FRAC);
         const signCells = countCells(g, RED | YELLOW);
@@ -244,6 +283,46 @@ class OverlaySampler {
         if (!changed && !periodic) return;
         s.saved = g; s.lastAt = now;
         this.enqueue('sign', img, r, now, { guidance: guidance, signCells: signCells, why: changed ? 'change' : 'periodic' });
+    }
+
+    // map app without a known sign column: find sign-like shapes anywhere in signSearch and cut
+    // only a small box around each one (max 4 per frame)
+    checkSignBlobs(img, prov, now, guidance) {
+        const area = prov.regions.signSearch, s = this.sign;
+        if (!area) return;
+        const g = cellGrid(img, area, BLOB_CELL, BLOB_STEP, BLOB_FRAC);
+        const boxes = allBlobs(g, RED | YELLOW, BLOB_MIN, BLOB_MAX).filter((b) => {
+            const w = b.cx1 - b.cx0 + 1, h = b.cy1 - b.cy0 + 1;
+            return w <= 2.5 * h && h <= 2.5 * w;          // roughly round or square, not a long route line
+        }).map((b) => {
+            const r = clampRect({
+                x: g.x0 + b.cx0 * g.cell - BLOB_MARGIN, y: g.y0 + b.cy0 * g.cell - BLOB_MARGIN,
+                w: (b.cx1 - b.cx0 + 1) * g.cell + 2 * BLOB_MARGIN, h: (b.cy1 - b.cy0 + 1) * g.cell + 2 * BLOB_MARGIN
+            }, prov.mapArea);
+            r.n = b.n; return r;
+        });
+        // pieces of one sign (ring split by its digits) overlap: merge them into one box
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+            const a = boxes[i], b = boxes[j];
+            if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+                const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+                boxes[i] = { x: x, y: y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y, n: a.n + b.n };
+                boxes.splice(j, 1); j = i;
+            }
+        }
+        boxes.sort((a, b) => b.n - a.n).splice(BLOB_MAX_PER_FRAME);
+        // layout key: where the signs are, quantised to 32 px (small moves of the same sign don't count)
+        const key = boxes.map((b) => [b.x >> 5, b.y >> 5, b.w >> 5, b.h >> 5].join(':')).sort().join('|');
+        const stable = key === s.prevKey;
+        s.prevKey = key;
+        s.present = boxes.length > 0;
+        if (!s.present) { s.savedKey = null; return; }
+        if (!stable || now - s.lastAt < this.cfg.sample.minIntervalMs) return;
+        const changed = key !== s.savedKey, periodic = now - s.lastAt >= this.cfg.sample.periodicMs;
+        if (!changed && !periodic) return;
+        s.savedKey = key; s.lastAt = now;
+        const cells = boxes.reduce((t, b) => t + b.n, 0);
+        boxes.forEach((b) => this.enqueue('sign', img, b, now, { guidance: guidance, signCells: cells, why: changed ? 'change' : 'periodic' }));
     }
 
     checkCard(img, prov, now, guidance) {
@@ -277,10 +356,10 @@ class OverlaySampler {
         }
         const png = this.encodePNG(cropRGBA(img, rect), rect.w, rect.h);
         if (this.queueBytes + png.length > QUEUE_MAX_BYTES) { this.dropped++; return; }
-        const name = kind + '_' + stamp(now) + '_' + String(++this.seq).padStart(4, '0') + '.png';
+        const name = this.cfg.provider + '_' + kind + '_' + stamp(now) + '_' + String(++this.seq).padStart(4, '0') + '.png';
         const row = [name, kind, new Date(now).toISOString(), rect.x, rect.y, rect.w, rect.h, meta.guidance,
             meta.signCells !== undefined ? meta.signCells : '', meta.cardCells !== undefined ? meta.cardCells : '', meta.why || ''].join(',');
-        this.queue.push({ name: name, png: png, row: row });
+        this.queue.push({ name: name, png: png, row: row, provider: this.cfg.provider });
         this.queueBytes += png.length;
         if (this.outDir) this.flush();
     }
@@ -290,16 +369,20 @@ class OverlaySampler {
         cb = cb || (() => {});
         if (this.flushing || !this.queue.length) return cb();
         const batch = this.queue; this.queue = []; this.queueBytes = 0; this.lastFlush = Date.now();
-        const writeTo = (dir) => {
-            try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
-            const idx = path.join(dir, 'index.csv');
-            if (!fs.existsSync(idx)) fs.writeFileSync(idx, 'file,kind,time,x,y,w,h,guidance,signCells,cardCells,why\n');
-            let rows = '';
+        const writeTo = (base) => {
+            const rows = {};
             for (const f of batch) {
+                const dir = path.join(base, f.provider);
+                if (!rows[dir]) {
+                    rows[dir] = '';
+                    try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+                    const idx = path.join(dir, 'index.csv');
+                    if (!fs.existsSync(idx)) fs.writeFileSync(idx, 'file,kind,time,x,y,w,h,guidance,signCells,cardCells,why\n');
+                }
                 const fd = fs.openSync(path.join(dir, f.name), 'w'); fs.writeSync(fd, f.png, 0, f.png.length, 0); fs.fsyncSync(fd); fs.closeSync(fd);
-                rows += f.row + '\n';
+                rows[dir] += f.row + '\n';
             }
-            fs.appendFileSync(idx, rows);
+            Object.keys(rows).forEach((dir) => fs.appendFileSync(path.join(dir, 'index.csv'), rows[dir]));
             this.saved += batch.length;
         };
         if (this.outDir) { try { writeTo(this.outDir); } catch (e) { this.log('overlay sampler: write failed ' + e.message); } return cb(); }
@@ -327,4 +410,4 @@ class OverlaySampler {
     }
 }
 
-module.exports = { OverlaySampler, loadConfig, saveConfig, defaultConfig, classify, cellGrid, largestBlob, CONFIG_PATH, ITEM_KEYS, OUTPUTS };
+module.exports = { OverlaySampler, loadConfig, saveConfig, defaultConfig, classify, cellGrid, largestBlob, allBlobs, CONFIG_PATH, ITEM_KEYS, OUTPUTS };

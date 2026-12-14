@@ -103,6 +103,8 @@ function drawEditor(cv, model, action) {
     cv.line(588, 416, 1544, 416, 1, UI.border);
     label(cv, model.connected ? model.note : '서비스에 자동으로 다시 연결합니다',
         588, 462, 21, UI.dim);
+    // 0.1.8: which map app the samples are for (Naver / Kakao / TMAP)
+    button(cv, 'mapapp', 1074, 431, 227, 53, model.buttons[13].text, action(13));
     button(cv, 'save', 1317, 431, 227, 53, model.dirty ? '변경 사항 저장' : '설정 저장',
         action(3), model.connected && model.dirty);
 }

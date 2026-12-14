@@ -545,6 +545,7 @@ function parseArgs(argv) {
         else if (k === '--overlay-config') a.overlayConfig = argv[++i];
         else if (k === '--sample-files') a.sampleFiles = (argv[++i] || '').split(',').filter(Boolean);
         else if (k === '--sample-out') a.sampleOut = argv[++i];
+        else if (k === '--sample-provider') a.sampleProvider = argv[++i];
         else if (k === '-h' || k === '--help') { console.log('ver cabeçalho do arquivo'); process.exit(0); }
         else { console.error('opção desconhecida: ' + k); process.exit(2); }
     }
@@ -583,6 +584,7 @@ function runSampleOffline(a) {
     const out = a.sampleOut || 'overlay-samples';
     const sm = new OverlaySampler({ log: log, encodePNG: encodePNG, configPath: a.overlayConfig || '/nonexistent', outDir: out });
     sm.cfg.sample.enabled = true;
+    if (a.sampleProvider) sm.setProvider(a.sampleProvider);
     let t = 0;
     for (const f of a.sampleFiles) {
         const img = decodePNG(fs.readFileSync(f));
@@ -829,6 +831,8 @@ function main() {
             log('>> control: reset region ' + a.target + ' ' + JSON.stringify(a.rect));
         } else if (cmd === 'sample_on' || cmd === 'sample_off') {
             if (sampler) sampler.setEnabled(cmd === 'sample_on');
+        } else if (cmd === 'set_provider') {
+            if (sampler) sampler.setProvider(String(m.provider || ''));
         } else if (cmd === 'sample_flush') {
             if (sampler) sampler.flush(() => { if (hub) hub.status(); });
         } else if (cmd === 'get_config' || cmd === 'get_snapshot') { try { sock.write(JSON.stringify(ctlStatus()) + '\n'); } catch (e) {} }

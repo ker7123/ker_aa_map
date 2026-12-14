@@ -211,6 +211,17 @@ class AaMapControl extends EventEmitter {
             this.emit('change');
             return;
         }
+        if (idx === 13) {
+            const ov = this._overlay, list = (ov && ov.providers) || [];
+            if (!list.length) return;
+            const cur = list.findIndex((p) => p.id === ov.provider);
+            const next = list[(cur + 1) % list.length];
+            this._overlay = Object.assign({}, ov, { provider: next.id, providerName: next.name, providerStatus: next.status });
+            this._note = '샘플 대상 지도 앱: ' + next.name;
+            this._send({ cmd: 'set_provider', provider: next.id });
+            this.emit('change');
+            return;
+        }
         if (idx === 3) {
             const id = String(Date.now()) + '-' + (++this._seq);
             this._savePending = id;
@@ -364,9 +375,10 @@ class AaMapControl extends EventEmitter {
             : sm.enabled ? (sm.full ? '샘플 가득 참' : '수집 중 ' + (sm.saved + sm.pending) + '장')
             : '샘플 수집';
         const sample = { text: sampleText, enabled: ok && !!ov && ov.providerStatus !== 'planned' };
+        const mapApp = { text: '지도 앱: ' + (ov ? ov.providerName : '—'), enabled: ok && !!(ov && ov.providers && ov.providers.length) };
 
         return {
-            lines: lines, buttons: fixed.concat(dynamic, [sample]),
+            lines: lines, buttons: fixed.concat(dynamic, [sample, mapApp]),
             sampling: !!(sm && sm.enabled), sampleUsb: sm ? sm.usb : null,
             connected: ok, state: this._state, enabled: this._enabled,
             source: this._shortSource(), note: this._note, dirty: this._dirty,
