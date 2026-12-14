@@ -61,9 +61,11 @@ function drawStatus(cv, model, action) {
     const r = model.rect;
     label(cv, !model.connected ? '—' : model.native ? '순정 칸 (BMW)' : r.w + ' × ' + r.h + ' px', 56, 385, 23);
     label(cv, model.connected && !model.native ? 'X ' + r.x + '   Y ' + r.y : '—', 520, 385, 20, UI.dim, 'right');
-    button(cv, 'power', 56, 416, 468, 60,
+    button(cv, 'power', 56, 416, 226, 60,
         model.connected && model.enabled ? '미러링 끄기' : '미러링 켜기',
         action(0), model.connected && !model.enabled);
+    // 0.1.8: overlay sample collection (crops of the sign column / highway card to the USB stick)
+    button(cv, 'sample', 298, 416, 226, 60, model.buttons[12].text, action(12), model.sampling);
 }
 
 function drawEditor(cv, model, action) {

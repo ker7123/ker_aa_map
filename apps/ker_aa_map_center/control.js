@@ -54,6 +54,7 @@ class AaMapControl extends EventEmitter {
         this._adjust = { zoom: 1.0, panX: 0, panY: 0 };
         this._dirty = false;
         this._target = 'map'; this._native = false; this._savePending = null; this._seq = 0;
+        this._overlay = null;   // 0.1.8: overlay sampler status from the service (null = old service)
 
         this._tab = 'rect';     // 'rect' | 'adjust'
         this._coarse = false;   // false=미세, true=크게
@@ -151,6 +152,7 @@ class AaMapControl extends EventEmitter {
         if (typeof m.state === 'string') this._state = m.state;
         if (typeof m.enabled === 'boolean') this._enabled = m.enabled;
         if (typeof m.source === 'string') this._source = m.source;
+        if (m.overlay && typeof m.overlay === 'object') this._overlay = m.overlay;
         if (this._savePending && m.regionResult && m.regionResult.id === this._savePending) {
             this._savePending = null; this._dirty = !m.regionResult.ok;
             this._note = m.regionResult.ok ? '설정 저장 완료' : '설정 저장 실패 · 다시 시도';
@@ -199,6 +201,13 @@ class AaMapControl extends EventEmitter {
         if (idx === 2) {
             this._coarse = !this._coarse;
             this._note = this._coarse ? '조절 단위: 크게' : '조절 단위: 미세';
+            this.emit('change');
+            return;
+        }
+        if (idx === 12) {
+            const on = !!(this._overlay && this._overlay.sample && this._overlay.sample.enabled);
+            this._note = on ? '샘플 수집 끄기 요청' : '샘플 수집 켜기 요청 (USB 메모리 필요)';
+            this._send({ cmd: on ? 'sample_off' : 'sample_on' });
             this.emit('change');
             return;
         }
@@ -350,8 +359,15 @@ class AaMapControl extends EventEmitter {
             ];
         }
 
+        const ov = this._overlay, sm = ov && ov.sample;
+        const sampleText = !ov ? '샘플 (본체 구버전)'
+            : sm.enabled ? (sm.full ? '샘플 가득 참' : '수집 중 ' + (sm.saved + sm.pending) + '장')
+            : '샘플 수집';
+        const sample = { text: sampleText, enabled: ok && !!ov && ov.providerStatus !== 'planned' };
+
         return {
-            lines: lines, buttons: fixed.concat(dynamic),
+            lines: lines, buttons: fixed.concat(dynamic, [sample]),
+            sampling: !!(sm && sm.enabled), sampleUsb: sm ? sm.usb : null,
             connected: ok, state: this._state, enabled: this._enabled,
             source: this._shortSource(), note: this._note, dirty: this._dirty,
             native: this._native, target: this._target,

@@ -542,6 +542,9 @@ function parseArgs(argv) {
         else if (k === '--snap-usb') a.snapUsb = +argv[++i];
         else if (k === '--snap-max') a.snapMax = +argv[++i];
         else if (k === '--verbose') a.verbose = true;
+        else if (k === '--overlay-config') a.overlayConfig = argv[++i];
+        else if (k === '--sample-files') a.sampleFiles = (argv[++i] || '').split(',').filter(Boolean);
+        else if (k === '--sample-out') a.sampleOut = argv[++i];
         else if (k === '-h' || k === '--help') { console.log('ver cabeçalho do arquivo'); process.exit(0); }
         else { console.error('opção desconhecida: ' + k); process.exit(2); }
     }
@@ -574,6 +577,21 @@ function runOffline(a, outW, outH) {
     log('offline: gravado ' + outW + 'x' + outH + ' -> ' + (a.save || 'preview.png'));
 }
 
+/* 0.4.0: run the overlay sampler on PNG files (PC test / re-analysis), writing to --sample-out */
+function runSampleOffline(a) {
+    const { OverlaySampler } = require('./overlay-sampler');
+    const out = a.sampleOut || 'overlay-samples';
+    const sm = new OverlaySampler({ log: log, encodePNG: encodePNG, configPath: a.overlayConfig || '/nonexistent', outDir: out });
+    sm.cfg.sample.enabled = true;
+    let t = 0;
+    for (const f of a.sampleFiles) {
+        const img = decodePNG(fs.readFileSync(f));
+        // each file counts as two identical frames 2 s apart (the sampler waits for a stable frame)
+        sm.onFrame(img, { now: (t += 2000) }); sm.onFrame(img, { now: (t += 2000) });
+    }
+    log('sample offline: ' + a.sampleFiles.length + ' files -> ' + sm.saved + ' samples in ' + out);
+}
+
 /* ---------------------------------------------------------------- main
  * 0.3.0: back to carplay-map 0.4.1's loop, which was confirmed on the car without flicker:
  * one capture -> process -> send, then the next (setTimeout chain). Nothing else pushes frames.
@@ -602,6 +620,7 @@ function main() {
     }
 
     if (a.infile) { const o = outSize(dstRect()); runOffline(a, o.w, o.h); return; }
+    if (a.sampleFiles) { runSampleOffline(a); return; }
     if (a.calibrate) {
         grab(a, (err, img) => {
             if (err) { console.error('captura falhou: ' + (err.message || err)); process.exit(1); }
@@ -743,6 +762,13 @@ function main() {
         if (hub) hub.status();
     }
 
+    // 0.4.0: overlay sample collection (off unless turned on in the Center app / overlay.json)
+    let sampler = null;
+    try {
+        const { OverlaySampler } = require('./overlay-sampler');
+        sampler = new OverlaySampler({ log: log, encodePNG: encodePNG, configPath: a.overlayConfig, onChange: () => { if (hub) hub.status(); } });
+    } catch (e) { log('overlay sampler not loaded: ' + (e.message || e)); }
+
     const ctl = { enabled: true };
     let fmtState = null, regionResult = null, cropMode = null;
     const gate = a.gate ? (a.aaGate ? startAaGate : startGate)(a.gateInitial !== 'menu', log, (front, o) => {
@@ -764,7 +790,8 @@ function main() {
             preview: { active: preview.active, timeoutSec: 60, remainingSec: preview.active ? Math.max(0, Math.ceil((preview.until - Date.now()) / 1000)) : 0, hasSnapshot: !!lastImg },
             rect: d, out: layer ? layer.out : outSize(d),
             adjust: a.adjust || { zoom: 1.0, panX: 0, panY: 0 },
-            source: a.regionSource, target: a.target, nativeSlot: a.rect === null, regionResult: regionResult
+            source: a.regionSource, target: a.target, nativeSlot: a.rect === null, regionResult: regionResult,
+            overlay: sampler ? sampler.status() : null
         };
     }
     function setRegion(rect, adjust, target) {
@@ -800,6 +827,10 @@ function main() {
             a.fit = fresh.fit; a.scale = fresh.scale; a.adjust = fresh.adjust; a.regionSource = fresh.regionSource;
             resizeWanted = true; preview.dirty = true;
             log('>> control: reset region ' + a.target + ' ' + JSON.stringify(a.rect));
+        } else if (cmd === 'sample_on' || cmd === 'sample_off') {
+            if (sampler) sampler.setEnabled(cmd === 'sample_on');
+        } else if (cmd === 'sample_flush') {
+            if (sampler) sampler.flush(() => { if (hub) hub.status(); });
         } else if (cmd === 'get_config' || cmd === 'get_snapshot') { try { sock.write(JSON.stringify(ctlStatus()) + '\n'); } catch (e) {} }
         if (hub) hub.status();
     }, log) : null;
@@ -855,6 +886,9 @@ function main() {
             if (!ctl.enabled || !gate.front || preview.active) return next(0);
             lastImg = img;
             snapUsb(a, img, 'shown' + (aaObs ? '_aa' + (aaObs.front ? 1 : 0) : ''));
+            if (sampler && sampler.enabled) {
+                try { sampler.onFrame(img, { guidance: gate.guidance }); } catch (e) { log('overlay sampler failed: ' + (e.message || e)); }
+            }
             if (a.requireFormat) {
                 const d = detectDashboard(img, a.fmt);
                 if (d.dashboard !== fmtState) { fmtState = d.dashboard; log('>> formato ' + (d.dashboard ? 'map' : 'other') + ' -> ' + (d.dashboard ? 'live' : 'hold/hide')); if (hub) hub.status(); }
@@ -874,7 +908,13 @@ function main() {
     }
     tick();
 
-    const end = () => { stopped = true; try { if (ref) cr.set(ref, { visible: false }); } catch (e) {} cr.close(); setTimeout(() => process.exit(0), 150); };
+    const end = () => {
+        stopped = true; try { if (ref) cr.set(ref, { visible: false }); } catch (e) {} cr.close();
+        // write what is still queued for the USB stick (at most 3 s), then exit
+        let exited = false; const quit = () => { if (!exited) { exited = true; process.exit(0); } };
+        if (sampler && sampler.queue.length) { sampler.flush(quit); setTimeout(quit, 3000); }
+        else setTimeout(quit, 150);
+    };
     process.on('SIGINT', end);
     process.on('SIGTERM', end);
 }
