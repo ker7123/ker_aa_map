@@ -18,7 +18,7 @@ function present() {
 if (present()) {
     console.error('ker-aa-map: refused — waze-on-cluster is installed.');
     console.error('These are different apps that fight the same cluster map slot.');
-    console.error('Uninstall waze-on-cluster in MGU Store, then install CarPlay map → cluster.');
+    console.error('Uninstall waze-on-cluster in MGU Store, then install KER AA Map again.');
     process.exit(1);
 }
 process.exit(0);
